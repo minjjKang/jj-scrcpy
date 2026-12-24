@@ -19,7 +19,6 @@ test_parse_serialize_multiline(void) {
 
     char *serialized = sc_adb_cmds_serialize(&list);
     assert(serialized != NULL);
-    // Each entry must occupy exactly one TSV line.
     size_t newlines = 0;
     for (const char *p = serialized; *p; ++p) {
         if (*p == '\n') {
@@ -50,7 +49,6 @@ test_parse_serialize_multiline(void) {
     sc_adb_cmds_destroy(&parsed);
     sc_adb_cmds_destroy(&list);
 
-    // Backwards compatibility with unescaped legacy TSV lines.
     struct sc_custom_adb_cmd_list legacy = {0};
     assert(sc_adb_cmds_parse("# comment\r\n\nLegacy\tshell getprop ro.product.model\nno-tab\n", &legacy));
     assert(legacy.count == 1);
@@ -59,10 +57,112 @@ test_parse_serialize_multiline(void) {
     sc_adb_cmds_destroy(&legacy);
 }
 
+static void
+test_direct_adb_fast_path(void) {
+    char **argv = NULL;
+    size_t argc = 0;
+
+    assert(sc_adb_cmds_parse_direct_adb("adb shell input keyevent 26", &argv, &argc));
+    assert(argc == 4);
+    assert(strcmp(argv[0], "shell") == 0);
+    assert(strcmp(argv[3], "26") == 0);
+    sc_adb_cmds_free_argv(argv, argc);
+
+    assert(sc_adb_cmds_parse_direct_adb("ADB.EXE shell \"am start -n a/b\"", &argv, &argc));
+    assert(argc == 2);
+    assert(strcmp(argv[0], "shell") == 0);
+    assert(strcmp(argv[1], "am start -n a/b") == 0);
+    sc_adb_cmds_free_argv(argv, argc);
+
+    // Must fall back to shell when metacharacters or non-adb commands are used.
+    assert(!sc_adb_cmds_parse_direct_adb("adb shell ls | grep a", &argv, &argc));
+    assert(!sc_adb_cmds_parse_direct_adb("adb shell echo %ANDROID_SERIAL%", &argv, &argc));
+    assert(!sc_adb_cmds_parse_direct_adb("adb shell ls > out.txt", &argv, &argc));
+    assert(!sc_adb_cmds_parse_direct_adb("adb shell a && adb shell b", &argv, &argc));
+    assert(!sc_adb_cmds_parse_direct_adb("echo hello", &argv, &argc));
+    assert(!sc_adb_cmds_parse_direct_adb("adb", &argv, &argc));
+    assert(!sc_adb_cmds_parse_direct_adb("adb shell \"unterminated", &argv, &argc));
+}
+
+static void
+test_separators_and_pins(void) {
+    struct sc_custom_adb_cmd_list list = {0};
+    assert(sc_adb_cmds_add_ex(&list, "TopCmd", "adb shell ls", SC_CMD_PIN_TOP));
+    assert(sc_adb_cmds_add(&list, "MidA", "echo a"));
+    assert(sc_adb_cmds_insert_separator(&list, 2, SC_CMD_PIN_NONE));
+    assert(sc_adb_cmds_add_ex(&list, "BotCmd", "echo bot", SC_CMD_PIN_BOTTOM));
+    assert(sc_adb_cmds_insert_separator(&list, 99, SC_CMD_PIN_BOTTOM));
+    assert(list.count == 5);
+    assert(list.items[0].pin == SC_CMD_PIN_TOP);
+    assert(list.items[2].kind == SC_CMD_KIND_SEPARATOR);
+    assert(list.items[2].pin == SC_CMD_PIN_NONE);
+    assert(list.items[3].pin == SC_CMD_PIN_BOTTOM);
+    assert(list.items[4].kind == SC_CMD_KIND_SEPARATOR);
+    assert(list.items[4].pin == SC_CMD_PIN_BOTTOM);
+
+    // Update preserves pin and rejects separator.
+    assert(sc_adb_cmds_update(&list, 0, "TopRenamed", "adb shell pwd"));
+    assert(list.items[0].pin == SC_CMD_PIN_TOP);
+    assert(!sc_adb_cmds_update(&list, 2, "Bad", "echo no"));
+
+    // Set pin & move.
+    assert(sc_adb_cmds_set_pin(&list, 1, SC_CMD_PIN_TOP));
+    assert(list.items[1].pin == SC_CMD_PIN_TOP);
+    assert(!sc_adb_cmds_set_pin(&list, 10, SC_CMD_PIN_TOP));
+    assert(!sc_adb_cmds_set_pin(&list, 1, (enum sc_cmd_pin) 99));
+
+    assert(sc_adb_cmds_move(&list, 3, 1));
+    assert(strcmp(list.items[1].name, "BotCmd") == 0);
+    assert(strcmp(list.items[2].name, "MidA") == 0);
+    assert(!sc_adb_cmds_move(&list, 0, 9));
+
+    char *ser = sc_adb_cmds_serialize(&list);
+    assert(ser != NULL);
+    struct sc_custom_adb_cmd_list parsed = {0};
+    assert(sc_adb_cmds_parse(ser, &parsed));
+    free(ser);
+    assert(parsed.count == list.count);
+    for (size_t i = 0; i < list.count; ++i) {
+        assert(parsed.items[i].kind == list.items[i].kind);
+        assert(parsed.items[i].pin == list.items[i].pin);
+        if (list.items[i].kind == SC_CMD_KIND_COMMAND) {
+            assert(strcmp(parsed.items[i].name, list.items[i].name) == 0);
+            assert(strcmp(parsed.items[i].command, list.items[i].command) == 0);
+        }
+    }
+    sc_adb_cmds_destroy(&parsed);
+    sc_adb_cmds_destroy(&list);
+
+    // Mixed legacy + new + invalid tag lines.
+    struct sc_custom_adb_cmd_list mixed = {0};
+    const char *raw =
+        "@cmd:top\tPower\tadb shell input keyevent 26\n"
+        "@sep:mid\t---\t\n"
+        "@sep:bottom\n"
+        "@cmd:badpin\tSkip\techo nope\n"
+        "@cmd:mid\tNoTab\n"
+        "LegacyCmd\techo old\n";
+    assert(sc_adb_cmds_parse(raw, &mixed));
+    assert(mixed.count == 4);
+    assert(mixed.items[0].kind == SC_CMD_KIND_COMMAND);
+    assert(mixed.items[0].pin == SC_CMD_PIN_TOP);
+    assert(strcmp(mixed.items[0].name, "Power") == 0);
+    assert(mixed.items[1].kind == SC_CMD_KIND_SEPARATOR);
+    assert(mixed.items[1].pin == SC_CMD_PIN_NONE);
+    assert(mixed.items[2].kind == SC_CMD_KIND_SEPARATOR);
+    assert(mixed.items[2].pin == SC_CMD_PIN_BOTTOM);
+    assert(mixed.items[3].kind == SC_CMD_KIND_COMMAND);
+    assert(mixed.items[3].pin == SC_CMD_PIN_NONE);
+    assert(strcmp(mixed.items[3].name, "LegacyCmd") == 0);
+    sc_adb_cmds_destroy(&mixed);
+}
+
 int
 main(int argc, char *argv[]) {
     (void) argc;
     (void) argv;
     test_parse_serialize_multiline();
+    test_direct_adb_fast_path();
+    test_separators_and_pins();
     return 0;
 }

@@ -28,7 +28,7 @@
 # define SCRCPY_TRAY_VERSION "1.0.0"
 #endif
 #ifndef SCRCPY_TRAY_GITHUB_REPO
-# define SCRCPY_TRAY_GITHUB_REPO "minjjKang/scrcpy-tray"
+# define SCRCPY_TRAY_GITHUB_REPO "minjjKang/jj-scrcpy"
 #endif
 
 static bool
@@ -525,7 +525,7 @@ parse_asset_object(struct json_cursor *c, struct sc_update_info *out) {
     }
 
     if (!name_trunc && !url_trunc && *name && *url) {
-        if (starts_with(name, "scrcpy-tray-Setup-")
+        if (starts_with(name, "jj-scrcpy-Setup-")
                 && ends_with(name, "-win64.exe")
                 && !*out->installer_url) {
             copy_bounded(out->installer_name, sizeof(out->installer_name),
@@ -866,12 +866,12 @@ http_get(const char *start_url, const wchar_t *extra_headers,
         return false;
     }
 
-    HINTERNET session = WinHttpOpen(L"scrcpy-tray/" L"" SCRCPY_TRAY_VERSION,
+    HINTERNET session = WinHttpOpen(L"jj-scrcpy/" L"" SCRCPY_TRAY_VERSION,
                                     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                     WINHTTP_NO_PROXY_NAME,
                                     WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
-        session = WinHttpOpen(L"scrcpy-tray/" L"" SCRCPY_TRAY_VERSION,
+        session = WinHttpOpen(L"jj-scrcpy/" L"" SCRCPY_TRAY_VERSION,
                               WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                               WINHTTP_NO_PROXY_NAME,
                               WINHTTP_NO_PROXY_BYPASS, 0);
@@ -1205,7 +1205,7 @@ download_thread_proc(LPVOID arg) {
         goto fail;
     }
     wchar_t update_dir[MAX_PATH];
-    int dn = swprintf(update_dir, MAX_PATH, L"%lsscrcpy-tray-update", temp_dir);
+    int dn = swprintf(update_dir, MAX_PATH, L"%lsjj-scrcpy-update", temp_dir);
     if (dn <= 0 || dn >= MAX_PATH) {
         set_err(err, sizeof(err), "Update directory path too long");
         goto fail;

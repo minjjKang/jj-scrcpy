@@ -5,10 +5,24 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+
+enum sc_cmd_kind {
+    SC_CMD_KIND_COMMAND = 0,
+    SC_CMD_KIND_SEPARATOR = 1,
+};
+
+enum sc_cmd_pin {
+    SC_CMD_PIN_NONE = 0,
+    SC_CMD_PIN_TOP = 1,
+    SC_CMD_PIN_BOTTOM = 2,
+};
 
 struct sc_custom_adb_cmd {
     char name[128];
     char command[4096];
+    enum sc_cmd_kind kind;
+    enum sc_cmd_pin pin;
 };
 
 struct sc_custom_adb_cmd_list {
@@ -21,6 +35,7 @@ struct sc_adb_cmd_result {
     char name[128];
     char output[2048];
     int exit_code;
+    uint32_t duration_ms;
     bool timed_out;
     bool launched;
 };
@@ -33,8 +48,23 @@ sc_adb_cmds_add(struct sc_custom_adb_cmd_list *list, const char *name,
                 const char *command);
 
 bool
+sc_adb_cmds_add_ex(struct sc_custom_adb_cmd_list *list, const char *name,
+                   const char *command, enum sc_cmd_pin pin);
+
+bool
+sc_adb_cmds_insert_separator(struct sc_custom_adb_cmd_list *list,
+                             size_t insert_at, enum sc_cmd_pin pin);
+
+bool
 sc_adb_cmds_update(struct sc_custom_adb_cmd_list *list, size_t index,
                    const char *name, const char *command);
+
+bool
+sc_adb_cmds_set_pin(struct sc_custom_adb_cmd_list *list, size_t index,
+                    enum sc_cmd_pin pin);
+
+bool
+sc_adb_cmds_move(struct sc_custom_adb_cmd_list *list, size_t from, size_t to);
 
 bool
 sc_adb_cmds_remove(struct sc_custom_adb_cmd_list *list, size_t index);
@@ -44,6 +74,13 @@ sc_adb_cmds_parse(const char *text, struct sc_custom_adb_cmd_list *out);
 
 char *
 sc_adb_cmds_serialize(const struct sc_custom_adb_cmd_list *list);
+
+bool
+sc_adb_cmds_parse_direct_adb(const char *line, char ***out_argv,
+                             size_t *out_argc);
+
+void
+sc_adb_cmds_free_argv(char **argv, size_t argc);
 
 #ifdef _WIN32
 bool

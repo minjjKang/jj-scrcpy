@@ -161,6 +161,7 @@ struct sc_screen_params {
 
     bool window_aspect_ratio_lock;
     bool window_borderless;
+    bool preserve_initial_size;
 
     enum sc_render_fit render_fit;
     enum sc_orientation orientation;

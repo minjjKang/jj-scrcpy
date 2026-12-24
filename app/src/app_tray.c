@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sys/win/adb_commands.h"
+#include "sys/win/ui_settings.h"
 #include "sys/win/updater.h"
 #include "sys/win/win_host.h"
 #include "adb/adb.h"
@@ -32,13 +33,14 @@ struct sc_tray_app {
     bool update_downloading;
     struct sc_update_info pending_update;
     struct sc_custom_adb_cmd_list adb_cmds;
+    size_t active_cmds;
 };
 
 static void
 show_msg(struct sc_tray_app *app, const char *text, UINT flags) {
     wchar_t *wtext = sc_str_to_wchars(text);
     if (wtext) {
-        MessageBoxW(sc_win_host_get_hwnd(app->host), wtext, L"scrcpy-tray",
+        MessageBoxW(sc_win_host_get_hwnd(app->host), wtext, L"jj-scrcpy",
                     flags);
         free(wtext);
     }
@@ -50,17 +52,70 @@ sync_command_panel(struct sc_tray_app *app) {
 }
 
 static void
+save_ui_settings(struct sc_tray_app *app) {
+    if (!app->host) {
+        return;
+    }
+    struct sc_ui_settings s;
+    sc_win_host_get_settings(app->host, &s);
+    sc_ui_settings_save(&s);
+}
+
+static void
+flatten_snippet(char *dst, size_t dst_size, const char *src) {
+    if (!dst || !dst_size) {
+        return;
+    }
+    dst[0] = '\0';
+    if (!src) {
+        return;
+    }
+    size_t n = 0;
+    bool prev_space = true;
+    for (const char *p = src; *p && n + 1 < dst_size; ++p) {
+        char ch = *p;
+        if (ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ') {
+            if (!prev_space && n + 1 < dst_size) {
+                dst[n++] = ' ';
+                prev_space = true;
+            }
+        } else {
+            dst[n++] = ch;
+            prev_space = false;
+        }
+    }
+    while (n > 0 && dst[n - 1] == ' ') {
+        --n;
+    }
+    dst[n] = '\0';
+}
+
+static void
 run_custom_command(struct sc_tray_app *app, size_t index) {
     if (index >= app->adb_cmds.count) {
         return;
     }
+    const struct sc_custom_adb_cmd *cmd = &app->adb_cmds.items[index];
+    if (cmd->kind == SC_CMD_KIND_SEPARATOR) {
+        return;
+    }
     const char *serial = (app->fsm.online && *app->fsm.target_serial)
                        ? app->fsm.target_serial : NULL;
-    const struct sc_custom_adb_cmd *cmd = &app->adb_cmds.items[index];
+    char status[256];
     if (!sc_adb_cmds_run_async(serial, cmd->name, cmd->command)) {
-        show_msg(app, "Another command is already running.",
-                 MB_OK | MB_ICONINFORMATION);
+        snprintf(status, sizeof(status),
+                 "Too many commands running (max 32): %s", cmd->name);
+        sc_win_host_set_status_bar(app->host, status, true);
+        return;
     }
+    ++app->active_cmds;
+    if (app->active_cmds > 1) {
+        snprintf(status, sizeof(status), "Running (%zu active): %s...",
+                 app->active_cmds, cmd->name);
+    } else {
+        snprintf(status, sizeof(status), "Running: %s...", cmd->name);
+    }
+    sc_win_host_set_status_bar(app->host, status, false);
 }
 
 static void
@@ -78,7 +133,7 @@ confirm_and_download_update(struct sc_tray_app *app) {
         return;
     }
     int ans = MessageBoxW(sc_win_host_get_hwnd(app->host), wmsg,
-                          L"scrcpy-tray Update",
+                          L"jj-scrcpy Update",
                           MB_YESNO | MB_ICONINFORMATION);
     free(wmsg);
     if (ans == IDYES) {
@@ -86,7 +141,7 @@ confirm_and_download_update(struct sc_tray_app *app) {
             app->update_downloading = true;
             sc_win_host_set_update_state(app->host, true, true,
                                          app->pending_update.version);
-            sc_win_host_notify(app->host, "scrcpy-tray Update",
+            sc_win_host_notify(app->host, "jj-scrcpy Update",
                                "Downloading update in background...");
         } else {
             show_msg(app, "An update operation is already in progress.",
@@ -166,11 +221,37 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
         case SC_EVENT_UI_RUN_ADB_CMD:
             run_custom_command(app, (size_t) (uintptr_t) event->user.data1);
             return false;
-        case SC_EVENT_UI_MANAGE_ADB_CMDS: {
-            bool add_mode = event->user.data1 != NULL;
+        case SC_EVENT_UI_ADD_ADB_CMD: {
+            enum sc_cmd_pin pin = (enum sc_cmd_pin) (uintptr_t) event->user.data1;
+            if (pin != SC_CMD_PIN_NONE && pin != SC_CMD_PIN_TOP
+                    && pin != SC_CMD_PIN_BOTTOM) {
+                pin = SC_CMD_PIN_NONE;
+            }
+            size_t before = app->adb_cmds.count;
             int run_idx = -1;
             bool changed = sc_win_host_manage_commands_dialog(
-                app->host, &app->adb_cmds, add_mode, &run_idx);
+                app->host, &app->adb_cmds, -1, &run_idx);
+            if (changed) {
+                if (pin != SC_CMD_PIN_NONE && app->adb_cmds.count > before) {
+                    for (size_t i = before; i < app->adb_cmds.count; ++i) {
+                        if (app->adb_cmds.items[i].pin == SC_CMD_PIN_NONE) {
+                            app->adb_cmds.items[i].pin = pin;
+                        }
+                    }
+                }
+                sc_adb_cmds_save(&app->adb_cmds);
+                sync_command_panel(app);
+            }
+            if (run_idx >= 0) {
+                run_custom_command(app, (size_t) run_idx);
+            }
+            return false;
+        }
+        case SC_EVENT_UI_EDIT_ADB_CMD: {
+            int sel = (int) (uintptr_t) event->user.data1;
+            int run_idx = -1;
+            bool changed = sc_win_host_manage_commands_dialog(
+                app->host, &app->adb_cmds, sel, &run_idx);
             if (changed) {
                 sc_adb_cmds_save(&app->adb_cmds);
                 sync_command_panel(app);
@@ -180,31 +261,109 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
             }
             return false;
         }
+        case SC_EVENT_UI_MANAGE_ADB_CMDS: {
+            int sel = (int) (intptr_t) event->user.data1;
+            int run_idx = -1;
+            bool changed = sc_win_host_manage_commands_dialog(
+                app->host, &app->adb_cmds, sel, &run_idx);
+            if (changed) {
+                sc_adb_cmds_save(&app->adb_cmds);
+                sync_command_panel(app);
+            }
+            if (run_idx >= 0) {
+                run_custom_command(app, (size_t) run_idx);
+            }
+            return false;
+        }
+        case SC_EVENT_UI_DELETE_ADB_CMD: {
+            size_t idx = (size_t) (uintptr_t) event->user.data1;
+            if (idx >= app->adb_cmds.count) {
+                return false;
+            }
+            const struct sc_custom_adb_cmd *it = &app->adb_cmds.items[idx];
+            bool do_delete = (it->kind == SC_CMD_KIND_SEPARATOR);
+            if (!do_delete) {
+                char msg[256];
+                snprintf(msg, sizeof(msg), "Delete command '%s'?", it->name);
+                wchar_t *wmsg = sc_str_to_wchars(msg);
+                if (wmsg) {
+                    int ans = MessageBoxW(sc_win_host_get_hwnd(app->host), wmsg,
+                                          L"Delete Command",
+                                          MB_YESNO | MB_ICONQUESTION);
+                    free(wmsg);
+                    do_delete = (ans == IDYES);
+                }
+            }
+            if (do_delete && sc_adb_cmds_remove(&app->adb_cmds, idx)) {
+                sc_adb_cmds_save(&app->adb_cmds);
+                sync_command_panel(app);
+                sc_win_host_set_status_bar(app->host,
+                                           it->kind == SC_CMD_KIND_SEPARATOR
+                                               ? "Separator removed"
+                                               : "Command deleted",
+                                           false);
+            }
+            return false;
+        }
+        case SC_EVENT_UI_PIN_ADB_CMD: {
+            uintptr_t packed = (uintptr_t) event->user.data1;
+            size_t idx = packed >> 2;
+            enum sc_cmd_pin pin = (enum sc_cmd_pin) (packed & 3u);
+            if (sc_adb_cmds_set_pin(&app->adb_cmds, idx, pin)) {
+                sc_adb_cmds_save(&app->adb_cmds);
+                sync_command_panel(app);
+            }
+            return false;
+        }
+        case SC_EVENT_UI_ADD_ADB_SEP: {
+            uintptr_t packed = (uintptr_t) event->user.data1;
+            size_t insert_at = packed >> 2;
+            enum sc_cmd_pin pin = (enum sc_cmd_pin) (packed & 3u);
+            if (sc_adb_cmds_insert_separator(&app->adb_cmds, insert_at, pin)) {
+                sc_adb_cmds_save(&app->adb_cmds);
+                sync_command_panel(app);
+                sc_win_host_set_status_bar(app->host, "Separator added", false);
+            }
+            return false;
+        }
+        case SC_EVENT_UI_SETTINGS_CHANGED:
+            save_ui_settings(app);
+            return false;
         case SC_EVENT_ADB_CMD_FINISHED: {
             struct sc_adb_cmd_result *res = event->user.data1;
             if (!res) {
                 return false;
             }
-            if (res->exit_code == 0 && !res->timed_out && !*res->output) {
-                char tip[192];
-                snprintf(tip, sizeof(tip), "Command '%s' succeeded.", res->name);
-                sc_win_host_notify(app->host, "ADB Command", tip);
-            } else {
-                char msg[2304];
-                if (res->timed_out) {
-                    snprintf(msg, sizeof(msg),
-                             "Command '%s' timed out.\n%s%s",
-                             res->name, *res->output ? "\n" : "", res->output);
-                } else {
-                    snprintf(msg, sizeof(msg),
-                             "Command '%s' exited with code %d.%s%s",
-                             res->name, res->exit_code,
-                             *res->output ? "\n\n" : "", res->output);
-                }
-                UINT icon = (res->exit_code == 0 && !res->timed_out)
-                          ? MB_ICONINFORMATION : MB_ICONWARNING;
-                show_msg(app, msg, MB_OK | icon);
+            if (app->active_cmds > 0) {
+                --app->active_cmds;
             }
+            char snippet[180];
+            flatten_snippet(snippet, sizeof(snippet), res->output);
+            bool is_err = res->timed_out || res->exit_code != 0;
+            char bar[384];
+            if (res->timed_out) {
+                snprintf(bar, sizeof(bar), "[TIMEOUT %ums] %s%s%s",
+                         (unsigned) res->duration_ms, res->name,
+                         *snippet ? ": " : "", snippet);
+            } else if (res->exit_code != 0) {
+                snprintf(bar, sizeof(bar), "[ERR %d, %ums] %s%s%s",
+                         res->exit_code, (unsigned) res->duration_ms,
+                         res->name, *snippet ? ": " : "", snippet);
+            } else if (*snippet) {
+                snprintf(bar, sizeof(bar), "[OK %ums] %s: %s",
+                         (unsigned) res->duration_ms, res->name, snippet);
+            } else {
+                snprintf(bar, sizeof(bar), "[OK %ums] %s",
+                         (unsigned) res->duration_ms, res->name);
+            }
+            if (app->active_cmds > 0) {
+                size_t len = strlen(bar);
+                if (len + 32 < sizeof(bar)) {
+                    snprintf(bar + len, sizeof(bar) - len,
+                             " (%zu running)", app->active_cmds);
+                }
+            }
+            sc_win_host_set_status_bar(app->host, bar, is_err);
             free(res);
             return false;
         }
@@ -239,7 +398,7 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
                 snprintf(tip, sizeof(tip),
                          "Version v%s is available. Right-click tray to update.",
                          res->info.version);
-                sc_win_host_notify(app->host, "scrcpy-tray Update", tip);
+                sc_win_host_notify(app->host, "jj-scrcpy Update", tip);
                 if (res->manual) {
                     confirm_and_download_update(app);
                 }
@@ -481,11 +640,15 @@ scrcpy_tray_run(const struct scrcpy_options *options,
     if (!sc_main_thread_init()) {
         goto quit;
     }
-    app.host = sc_win_host_create(options);
+    struct sc_ui_settings ui_settings = {0};
+    sc_ui_settings_load(&ui_settings);
+    app.host = sc_win_host_create(options, &ui_settings);
     if (!app.host) {
         LOGE("Windows host initialization failed: %lu", GetLastError());
         goto destroy_main;
     }
+    bool has_cli_size = options->window_width > 0
+                     || options->window_height > 0;
     struct sc_screen_params params = {
         .native_hwnd = sc_win_host_get_canvas_hwnd(app.host),
         .host_resize_cb = sc_win_host_resize,
@@ -493,15 +656,17 @@ scrcpy_tray_run(const struct scrcpy_options *options,
         .host_fullscreen_cb = sc_win_host_fullscreen,
         .host_title_cb = sc_win_host_title,
         .host_userdata = app.host,
-        .window_title = "scrcpy-tray",
+        .window_title = "jj-scrcpy",
         .video = true,
         .render_fit = options->render_fit,
         .hwdec_mode = options->hwdec_mode,
         .shortcut_mods = options->shortcut_mods,
+        .preserve_initial_size = ui_settings.has_window_size && !has_cli_size,
     };
     if (!sc_screen_init(&app.screen, &params)) {
         goto destroy_host;
     }
+    sc_win_host_set_status_bar(app.host, "Ready", false);
     sc_screen_set_status_text(&app.screen, "Disconnected");
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T) -1, (SIZE_T) -1);
     sc_adb_cmds_load(&app.adb_cmds);
@@ -519,6 +684,7 @@ scrcpy_tray_run(const struct scrcpy_options *options,
         }
         sc_adb_tracker_stop(app.tracker);
     }
+    save_ui_settings(&app);
     sc_adb_cmds_shutdown();
     sc_updater_shutdown();
     sc_session_retirement_stop(&app.retirement);

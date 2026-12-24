@@ -92,6 +92,7 @@ if host_machine.system() == 'windows'
         'src/sys/win/win_host.c',
         'src/sys/win/updater.c',
         'src/sys/win/adb_commands.c',
+        'src/sys/win/ui_settings.c',
         'src/sys/win/file.c',
         'src/sys/win/process.c',
         windows.compile_resources('scrcpy-windows.rc'),
@@ -256,7 +257,7 @@ if is_windows
         client_link_args += '-s'
     endif
 endif
-executable(is_windows ? 'scrcpy-tray' : 'scrcpy', src,
+executable(is_windows ? 'jj-scrcpy' : 'scrcpy', src,
            win_subsystem: is_windows ? 'windows' : 'console',
            link_args: client_link_args,
            dependencies: dependencies,
@@ -310,6 +311,13 @@ if get_option('tests') or get_option('buildtype') == 'debug'
         ['test_adb_commands', [
             'tests/test_adb_commands.c',
             'src/sys/win/adb_commands.c',
+            'src/util/log.c',
+            'src/util/str.c',
+            'src/util/strbuf.c',
+        ]],
+        ['test_ui_settings', [
+            'tests/test_ui_settings.c',
+            'src/sys/win/ui_settings.c',
             'src/util/log.c',
             'src/util/str.c',
             'src/util/strbuf.c',

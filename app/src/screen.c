@@ -609,7 +609,7 @@ sc_screen_init(struct sc_screen *screen,
     screen->host_userdata = params->host_userdata;
     screen->host_fullscreen = false;
     screen->waiting = params->native_hwnd != NULL;
-    screen->has_sized_once = false;
+    screen->has_sized_once = params->preserve_initial_size;
     screen->status_tex = NULL;
     screen->status_tex_w = 0;
     screen->status_tex_h = 0;
@@ -1719,7 +1719,7 @@ sc_screen_enter_waiting(struct sc_screen *screen) {
         screen->tex.interop = NULL;
     }
     if (screen->host_title_cb) {
-        screen->host_title_cb(screen->host_userdata, "scrcpy-tray");
+        screen->host_title_cb(screen->host_userdata, "jj-scrcpy");
     }
     sc_screen_render(screen, false);
 #ifdef _WIN32

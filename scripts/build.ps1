@@ -86,7 +86,7 @@ try {
 
     # Stage portable output into dist/
     $exeCandidates = @(
-        (Join-Path $resolvedBuild 'app\scrcpy-tray.exe'),
+        (Join-Path $resolvedBuild 'app\jj-scrcpy.exe'),
         (Join-Path $resolvedBuild 'app\scrcpy.exe')
     )
     $builtExe = $exeCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1

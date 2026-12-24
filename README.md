@@ -1,26 +1,29 @@
-# scrcpy-tray
+# jj-scrcpy
 
 Ultra-lightweight native Windows Android screen mirroring app forked from [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) v5.2 and inspired by the persistent-window architecture of [Nexusov/scrcpy-seamless](https://github.com/Nexusov/scrcpy-seamless).
 
 ## Features
 
-- **Ultra-lightweight & fast**: Pure C11 + Win32 + SDL3 + D3D11VA hardware decoding. No .NET, Electron, or Python runtime required (`scrcpy-tray.exe` ~360 KB; ~12–13 MB working set while waiting).
+- **Ultra-lightweight & fast**: Pure C11 + Win32 + SDL3 + D3D11VA hardware decoding. No .NET, Electron, or Python runtime required (`jj-scrcpy.exe` ~435 KB; ~12–16 MB working set while waiting).
 - **Zero console window**: GUI-only Windows subsystem (`win_subsystem: windows`) and `CREATE_NO_WINDOW` for all `adb.exe` child processes.
-- **ADB device selector ComboBox**: Minimal DPI-aware top toolbar above the mirror canvas (`WS_CHILD` sibling windows prevent D3D11 flip-model overdraw) with status indicator and quick refresh/reconnect (`↻`).
-- **Seamless waiting & auto-reconnect**: On disconnect, the mirror window stays open, releases decoder/texture memory, trims working set, and automatically resumes mirroring in the same window when the device comes back online via zero-polling `host:track-devices`.
+- **ADB device selector ComboBox**: Minimal DPI-aware top toolbar above the mirror canvas (`WS_CHILD` sibling windows prevent D3D11 flip-model overdraw) with status indicator, quick refresh/reconnect (`↻`), and panel expand/collapse toggle (`»` / `«`).
+- **Collapsible shell command panel**: Right-side command buttons supporting multi-line shell commands (bundled `adb.exe` on `PATH`, `%ANDROID_SERIAL%` set), right-click management (Add/Edit/Delete), separators, Top/Bottom pinning with a scrollable middle region, low-latency direct `adb.exe` fast path, concurrent execution (up to 32 jobs), and a compact bottom status bar (no tray balloons or modal result popups).
+- **Persistent UI state**: Window size and command-panel expanded state are automatically saved on exit/resize to `%APPDATA%\jj-scrcpy\settings.ini` and restored on next launch.
+- **Seamless waiting & auto-reconnect**: On disconnect, the mirror window stays open, displays `Disconnected` / `Connecting...` status text, releases decoder/texture memory, trims working set, and automatically resumes mirroring in the same window when the device comes back online via zero-polling `host:track-devices`.
 - **System tray integration**: Closing the window hides it to the Windows system tray and frees streaming memory; right-click to switch devices, reconnect, check for updates, or exit.
 - **GitHub Releases auto-updater**: Built-in HTTPS update check (`WinHTTP`) with SHA-256 verification (`BCrypt`) against GitHub Releases and silent in-place upgrades via the NSIS installer.
 
 ## Installation
 
-Download the latest release from [GitHub Releases](https://github.com/minjjKang/scrcpy-tray/releases/latest):
+Download the latest release from [GitHub Releases](https://github.com/minjjKang/jj-scrcpy/releases/latest):
 
-- **Installer (recommended)**: `scrcpy-tray-Setup-vX.Y.Z-win64.exe`
-  - Installs per-user under `%LOCALAPPDATA%\Programs\scrcpy-tray` (no administrator privileges required).
+- **Installer (recommended)**: `jj-scrcpy-Setup-vX.Y.Z-win64.exe`
+  - Installs per-user under `%LOCALAPPDATA%\Programs\jj-scrcpy` (no administrator privileges required).
+  - Automatically stops any running `adb.exe` server in the install directory during upgrade/uninstall.
   - Optional Start Menu shortcut, Desktop shortcut, and "Start with Windows (in tray)".
   - Supports clean uninstall via Windows Settings → Apps.
-- **Portable**: `scrcpy-tray-vX.Y.Z-win64-portable.zip`
-  - Extract anywhere and run `scrcpy-tray.exe`.
+- **Portable**: `jj-scrcpy-vX.Y.Z-win64-portable.zip`
+  - Extract anywhere and run `jj-scrcpy.exe`.
 
 ## Usage
 

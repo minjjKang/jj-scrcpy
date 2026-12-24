@@ -1,4 +1,4 @@
-; scrcpy-tray NSIS installer script (per-user, no admin required)
+; jj-scrcpy NSIS installer script (per-user, no admin required)
 Unicode true
 
 !ifndef APP_VERSION
@@ -11,13 +11,13 @@ Unicode true
   !define ICON_PATH "..\app\data\icon.ico"
 !endif
 !ifndef OUT_FILE
-  !define OUT_FILE "..\out\scrcpy-tray-Setup-v${APP_VERSION}-win64.exe"
+  !define OUT_FILE "..\out\jj-scrcpy-Setup-v${APP_VERSION}-win64.exe"
 !endif
 
-!define APP_NAME "scrcpy-tray"
-!define APP_EXE "scrcpy-tray.exe"
+!define APP_NAME "jj-scrcpy"
+!define APP_EXE "jj-scrcpy.exe"
 !define APP_PUBLISHER "minjjKang"
-!define APP_URL "https://github.com/minjjKang/scrcpy-tray"
+!define APP_URL "https://github.com/minjjKang/jj-scrcpy"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
@@ -73,9 +73,9 @@ Var RelaunchAfterInstall
 
 Function CloseRunningApp
   ; Ask any running instance to exit cleanly via registered window message
-  System::Call 'user32::FindWindowW(w "ScrcpyTrayHostWindow", p 0) p .r0'
+  System::Call 'user32::FindWindowW(w "JjScrcpyHostWindow", p 0) p .r0'
   ${If} $0 != 0
-    System::Call 'user32::RegisterWindowMessageW(w "ScrcpyTrayShutdownForUpdate") i .r1'
+    System::Call 'user32::RegisterWindowMessageW(w "JjScrcpyShutdownForUpdate") i .r1'
     ${If} $1 != 0
       System::Call 'user32::PostMessageW(p r0, i r1, p 0, p 0) i .r2'
     ${EndIf}
@@ -138,9 +138,9 @@ Function CloseRunningApp
 FunctionEnd
 
 Function un.CloseRunningApp
-  System::Call 'user32::FindWindowW(w "ScrcpyTrayHostWindow", p 0) p .r0'
+  System::Call 'user32::FindWindowW(w "JjScrcpyHostWindow", p 0) p .r0'
   ${If} $0 != 0
-    System::Call 'user32::RegisterWindowMessageW(w "ScrcpyTrayShutdownForUpdate") i .r1'
+    System::Call 'user32::RegisterWindowMessageW(w "JjScrcpyShutdownForUpdate") i .r1'
     ${If} $1 != 0
       System::Call 'user32::PostMessageW(p r0, i r1, p 0, p 0) i .r2'
     ${EndIf}
@@ -272,7 +272,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
 
-  Delete "$INSTDIR\scrcpy-tray.exe"
+  Delete "$INSTDIR\jj-scrcpy.exe"
   Delete "$INSTDIR\scrcpy-server"
   Delete "$INSTDIR\adb.exe"
   Delete "$INSTDIR\AdbWinApi.dll"

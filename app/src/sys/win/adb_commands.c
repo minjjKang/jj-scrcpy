@@ -1,5 +1,6 @@
 #include "adb_commands.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,9 +15,12 @@
 # include "util/log.h"
 # include "util/str.h"
 # include "util/strbuf.h"
+#else
+# include "util/strbuf.h"
 #endif
 
 #define SC_ADB_CMD_TIMEOUT_MS 30000
+#define SC_ADB_MAX_CONCURRENT 32
 
 static void
 trim_name(char *dst, size_t dst_size, const char *src) {
@@ -53,7 +57,6 @@ normalize_command(char *dst, size_t dst_size, const char *src) {
     if (!src) {
         return false;
     }
-    // Skip leading blank whitespace/newlines.
     while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n') {
         ++src;
     }
@@ -71,13 +74,24 @@ normalize_command(char *dst, size_t dst_size, const char *src) {
         }
         dst[n++] = ch;
     }
-    // Trim trailing blank whitespace/newlines while preserving internal newlines.
     while (n > 0 && (dst[n - 1] == ' ' || dst[n - 1] == '\t'
             || dst[n - 1] == '\n')) {
         --n;
     }
     dst[n] = '\0';
     return n > 0;
+}
+
+static bool
+str_ieq(const char *a, const char *b) {
+    while (*a && *b) {
+        if (tolower((unsigned char) *a) != tolower((unsigned char) *b)) {
+            return false;
+        }
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
 }
 
 static bool
@@ -141,29 +155,107 @@ sc_adb_cmds_destroy(struct sc_custom_adb_cmd_list *list) {
     list->cap = 0;
 }
 
-bool
-sc_adb_cmds_add(struct sc_custom_adb_cmd_list *list, const char *name,
-                const char *command) {
-    if (!list || !name || !command) {
+static bool
+valid_pin(enum sc_cmd_pin pin) {
+    return pin == SC_CMD_PIN_NONE || pin == SC_CMD_PIN_TOP
+        || pin == SC_CMD_PIN_BOTTOM;
+}
+
+static const char *
+pin_to_str(enum sc_cmd_pin pin) {
+    if (pin == SC_CMD_PIN_TOP) {
+        return "top";
+    }
+    if (pin == SC_CMD_PIN_BOTTOM) {
+        return "bottom";
+    }
+    return "mid";
+}
+
+static bool
+parse_pin(const char *s, size_t len, enum sc_cmd_pin *out) {
+    if (len == 3 && memcmp(s, "mid", 3) == 0) {
+        *out = SC_CMD_PIN_NONE;
+        return true;
+    }
+    if (len == 3 && memcmp(s, "top", 3) == 0) {
+        *out = SC_CMD_PIN_TOP;
+        return true;
+    }
+    if (len == 6 && memcmp(s, "bottom", 6) == 0) {
+        *out = SC_CMD_PIN_BOTTOM;
+        return true;
+    }
+    return false;
+}
+
+static bool
+ensure_cap(struct sc_custom_adb_cmd_list *list) {
+    if (list->count < list->cap) {
+        return true;
+    }
+    size_t new_cap = list->cap ? list->cap * 2 : 8;
+    struct sc_custom_adb_cmd *next =
+        realloc(list->items, new_cap * sizeof(*next));
+    if (!next) {
         return false;
     }
-    struct sc_custom_adb_cmd item = {0};
+    list->items = next;
+    list->cap = new_cap;
+    return true;
+}
+
+bool
+sc_adb_cmds_add_ex(struct sc_custom_adb_cmd_list *list, const char *name,
+                   const char *command, enum sc_cmd_pin pin) {
+    if (!list || !name || !command || !valid_pin(pin)) {
+        return false;
+    }
+    struct sc_custom_adb_cmd item = {
+        .kind = SC_CMD_KIND_COMMAND,
+        .pin = pin,
+    };
     trim_name(item.name, sizeof(item.name), name);
     if (!*item.name || !normalize_command(item.command, sizeof(item.command),
                                           command)) {
         return false;
     }
-    if (list->count == list->cap) {
-        size_t new_cap = list->cap ? list->cap * 2 : 8;
-        struct sc_custom_adb_cmd *next =
-            realloc(list->items, new_cap * sizeof(*next));
-        if (!next) {
-            return false;
-        }
-        list->items = next;
-        list->cap = new_cap;
+    if (!ensure_cap(list)) {
+        return false;
     }
     list->items[list->count++] = item;
+    return true;
+}
+
+bool
+sc_adb_cmds_add(struct sc_custom_adb_cmd_list *list, const char *name,
+                const char *command) {
+    return sc_adb_cmds_add_ex(list, name, command, SC_CMD_PIN_NONE);
+}
+
+bool
+sc_adb_cmds_insert_separator(struct sc_custom_adb_cmd_list *list,
+                             size_t insert_at, enum sc_cmd_pin pin) {
+    if (!list || !valid_pin(pin)) {
+        return false;
+    }
+    if (insert_at > list->count) {
+        insert_at = list->count;
+    }
+    if (!ensure_cap(list)) {
+        return false;
+    }
+    if (insert_at < list->count) {
+        memmove(&list->items[insert_at + 1], &list->items[insert_at],
+                (list->count - insert_at) * sizeof(*list->items));
+    }
+    struct sc_custom_adb_cmd sep = {
+        .kind = SC_CMD_KIND_SEPARATOR,
+        .pin = pin,
+    };
+    strcpy(sep.name, "---");
+    list->items[insert_at] = sep;
+    ++list->count;
     return true;
 }
 
@@ -173,13 +265,49 @@ sc_adb_cmds_update(struct sc_custom_adb_cmd_list *list, size_t index,
     if (!list || index >= list->count || !name || !command) {
         return false;
     }
-    struct sc_custom_adb_cmd item = {0};
+    if (list->items[index].kind == SC_CMD_KIND_SEPARATOR) {
+        return false;
+    }
+    struct sc_custom_adb_cmd item = {
+        .kind = SC_CMD_KIND_COMMAND,
+        .pin = list->items[index].pin,
+    };
     trim_name(item.name, sizeof(item.name), name);
     if (!*item.name || !normalize_command(item.command, sizeof(item.command),
                                           command)) {
         return false;
     }
     list->items[index] = item;
+    return true;
+}
+
+bool
+sc_adb_cmds_set_pin(struct sc_custom_adb_cmd_list *list, size_t index,
+                    enum sc_cmd_pin pin) {
+    if (!list || index >= list->count || !valid_pin(pin)) {
+        return false;
+    }
+    list->items[index].pin = pin;
+    return true;
+}
+
+bool
+sc_adb_cmds_move(struct sc_custom_adb_cmd_list *list, size_t from, size_t to) {
+    if (!list || from >= list->count || to >= list->count) {
+        return false;
+    }
+    if (from == to) {
+        return true;
+    }
+    struct sc_custom_adb_cmd tmp = list->items[from];
+    if (from < to) {
+        memmove(&list->items[from], &list->items[from + 1],
+                (to - from) * sizeof(*list->items));
+    } else {
+        memmove(&list->items[to + 1], &list->items[to],
+                (from - to) * sizeof(*list->items));
+    }
+    list->items[to] = tmp;
     return true;
 }
 
@@ -218,6 +346,49 @@ sc_adb_cmds_parse(const char *text, struct sc_custom_adb_cmd_list *out) {
         if (!len || line[0] == '#') {
             continue;
         }
+        if (len >= 5 && memcmp(line, "@sep:", 5) == 0) {
+            const char *tag = line + 5;
+            size_t rem = len - 5;
+            const char *tab = memchr(tag, '\t', rem);
+            size_t pin_len = tab ? (size_t) (tab - tag) : rem;
+            enum sc_cmd_pin pin = SC_CMD_PIN_NONE;
+            if (parse_pin(tag, pin_len, &pin)) {
+                sc_adb_cmds_insert_separator(out, out->count, pin);
+            }
+            continue;
+        }
+        if (len >= 5 && memcmp(line, "@cmd:", 5) == 0) {
+            const char *tag = line + 5;
+            size_t rem = len - 5;
+            const char *tab1 = memchr(tag, '\t', rem);
+            if (!tab1) {
+                continue;
+            }
+            size_t pin_len = (size_t) (tab1 - tag);
+            enum sc_cmd_pin pin = SC_CMD_PIN_NONE;
+            if (!parse_pin(tag, pin_len, &pin)) {
+                continue;
+            }
+            const char *name_p = tab1 + 1;
+            size_t after_pin = len - (size_t) (name_p - line);
+            const char *tab2 = memchr(name_p, '\t', after_pin);
+            if (!tab2) {
+                continue;
+            }
+            size_t name_len = (size_t) (tab2 - name_p);
+            size_t raw_cmd_len = after_pin - name_len - 1;
+            char name[128];
+            char cmd[4096];
+            if (name_len >= sizeof(name)) {
+                name_len = sizeof(name) - 1;
+            }
+            memcpy(name, name_p, name_len);
+            name[name_len] = '\0';
+            unescape_field(cmd, sizeof(cmd), tab2 + 1, raw_cmd_len);
+            sc_adb_cmds_add_ex(out, name, cmd, pin);
+            continue;
+        }
+        // Legacy 2-column format: <name>\t<escaped_cmd>
         const char *tab = memchr(line, '\t', len);
         if (!tab) {
             continue;
@@ -232,7 +403,7 @@ sc_adb_cmds_parse(const char *text, struct sc_custom_adb_cmd_list *out) {
         memcpy(name, line, name_len);
         name[name_len] = '\0';
         unescape_field(cmd, sizeof(cmd), tab + 1, raw_cmd_len);
-        sc_adb_cmds_add(out, name, cmd);
+        sc_adb_cmds_add_ex(out, name, cmd, SC_CMD_PIN_NONE);
     }
     return true;
 }
@@ -247,14 +418,27 @@ sc_adb_cmds_serialize(const struct sc_custom_adb_cmd_list *list) {
         return NULL;
     }
     for (size_t i = 0; i < list->count; ++i) {
-        char name[128];
-        char cmd[4096];
-        trim_name(name, sizeof(name), list->items[i].name);
-        if (!*name || !normalize_command(cmd, sizeof(cmd),
-                                         list->items[i].command)) {
+        const struct sc_custom_adb_cmd *it = &list->items[i];
+        const char *pin = pin_to_str(it->pin);
+        if (it->kind == SC_CMD_KIND_SEPARATOR) {
+            if (!sc_strbuf_append_str(&buf, "@sep:")
+                    || !sc_strbuf_append_str(&buf, pin)
+                    || !sc_strbuf_append_str(&buf, "\t---\t\n")) {
+                free(buf.s);
+                return NULL;
+            }
             continue;
         }
-        if (!sc_strbuf_append_str(&buf, name)
+        char name[128];
+        char cmd[4096];
+        trim_name(name, sizeof(name), it->name);
+        if (!*name || !normalize_command(cmd, sizeof(cmd), it->command)) {
+            continue;
+        }
+        if (!sc_strbuf_append_str(&buf, "@cmd:")
+                || !sc_strbuf_append_str(&buf, pin)
+                || !sc_strbuf_append_char(&buf, '\t')
+                || !sc_strbuf_append_str(&buf, name)
                 || !sc_strbuf_append_char(&buf, '\t')
                 || !append_escaped(&buf, cmd)
                 || !sc_strbuf_append_char(&buf, '\n')) {
@@ -263,6 +447,117 @@ sc_adb_cmds_serialize(const struct sc_custom_adb_cmd_list *list) {
         }
     }
     return buf.s;
+}
+
+void
+sc_adb_cmds_free_argv(char **argv, size_t argc) {
+    if (!argv) {
+        return;
+    }
+    for (size_t i = 0; i < argc; ++i) {
+        free(argv[i]);
+    }
+    free(argv);
+}
+
+bool
+sc_adb_cmds_parse_direct_adb(const char *line, char ***out_argv,
+                             size_t *out_argc) {
+    if (!line || !out_argv || !out_argc) {
+        return false;
+    }
+    *out_argv = NULL;
+    *out_argc = 0;
+
+    // Reject any cmd.exe shell metacharacter anywhere on the line.
+    for (const char *s = line; *s; ++s) {
+        switch (*s) {
+            case '|': case '&': case '>': case '<':
+            case '%': case '^': case ';': case '\r': case '\n':
+                return false;
+            default:
+                break;
+        }
+    }
+
+    char **argv = NULL;
+    size_t argc = 0, cap = 0;
+    const char *p = line;
+
+    while (*p) {
+        while (*p == ' ' || *p == '\t') {
+            ++p;
+        }
+        if (!*p) {
+            break;
+        }
+        struct sc_strbuf tok;
+        if (!sc_strbuf_init(&tok, 32)) {
+            goto fail;
+        }
+        char quote = 0;
+        while (*p) {
+            char ch = *p;
+            if (!quote && (ch == ' ' || ch == '\t')) {
+                break;
+            }
+            if (quote) {
+                if (ch == quote) {
+                    quote = 0;
+                    ++p;
+                    continue;
+                }
+                if (ch == '\\' && quote == '"'
+                        && (p[1] == '"' || p[1] == '\\')) {
+                    ++p;
+                    ch = *p;
+                }
+            } else if (ch == '"' || ch == '\'') {
+                quote = ch;
+                ++p;
+                continue;
+            } else if (ch == '\\'
+                    && (p[1] == '"' || p[1] == '\'' || p[1] == '\\')) {
+                ++p;
+                ch = *p;
+            }
+            if (!sc_strbuf_append_char(&tok, ch)) {
+                free(tok.s);
+                goto fail;
+            }
+            ++p;
+        }
+        if (quote) {
+            free(tok.s);
+            goto fail;
+        }
+        if (argc == cap) {
+            size_t new_cap = cap ? cap * 2 : 8;
+            char **next = realloc(argv, new_cap * sizeof(*next));
+            if (!next) {
+                free(tok.s);
+                goto fail;
+            }
+            argv = next;
+            cap = new_cap;
+        }
+        argv[argc++] = tok.s;
+    }
+
+    if (argc < 2 || (!str_ieq(argv[0], "adb") && !str_ieq(argv[0], "adb.exe"))) {
+        goto fail;
+    }
+    free(argv[0]);
+    memmove(&argv[0], &argv[1], (argc - 1) * sizeof(*argv));
+    --argc;
+
+    *out_argv = argv;
+    *out_argc = argc;
+    return true;
+
+fail:
+    sc_adb_cmds_free_argv(argv, argc);
+    return false;
 }
 
 #ifdef _WIN32
@@ -274,8 +569,8 @@ get_storage_paths(wchar_t dir_out[MAX_PATH], wchar_t file_out[MAX_PATH]) {
     if (!len || len >= MAX_PATH - 48) {
         return false;
     }
-    int dn = swprintf(dir_out, MAX_PATH, L"%ls\\scrcpy-tray", base);
-    int fn = swprintf(file_out, MAX_PATH, L"%ls\\scrcpy-tray\\commands.tsv", base);
+    int dn = swprintf(dir_out, MAX_PATH, L"%ls\\jj-scrcpy", base);
+    int fn = swprintf(file_out, MAX_PATH, L"%ls\\jj-scrcpy\\commands.tsv", base);
     return dn > 0 && dn < MAX_PATH && fn > 0 && fn < MAX_PATH;
 }
 
@@ -380,7 +675,8 @@ struct pipe_reader {
 };
 
 static SRWLOCK cmd_lock = SRWLOCK_INIT;
-static HANDLE cmd_thread = NULL;
+static HANDLE active_threads[SC_ADB_MAX_CONCURRENT];
+static size_t active_count = 0;
 static atomic_bool cmd_cancel = false;
 
 static DWORD WINAPI
@@ -401,6 +697,14 @@ pipe_reader_proc(LPVOID arg) {
         }
     }
     return 0;
+}
+
+static void
+trim_trailing_ws(char *buf, size_t *len) {
+    while (*len > 0 && (buf[*len - 1] == '\r'
+            || buf[*len - 1] == '\n' || buf[*len - 1] == ' ')) {
+        buf[--(*len)] = '\0';
+    }
 }
 
 static void
@@ -447,9 +751,9 @@ wbuf_append(wchar_t **buf, size_t *len, size_t *cap, const wchar_t *s, size_t n)
     return true;
 }
 
-static wchar_t *
-build_child_env(const char *serial) {
-    wchar_t exe_dir[MAX_PATH] = {0};
+static void
+get_exe_dir(wchar_t exe_dir[MAX_PATH]) {
+    exe_dir[0] = L'\0';
     DWORD elen = GetModuleFileNameW(NULL, exe_dir, MAX_PATH);
     if (elen && elen < MAX_PATH) {
         wchar_t *slash = wcsrchr(exe_dir, L'\\');
@@ -459,6 +763,12 @@ build_child_env(const char *serial) {
     } else {
         exe_dir[0] = L'\0';
     }
+}
+
+static wchar_t *
+build_child_env(const char *serial) {
+    wchar_t exe_dir[MAX_PATH];
+    get_exe_dir(exe_dir);
 
     wchar_t *wserial = (serial && *serial) ? sc_str_to_wchars(serial) : NULL;
     wchar_t *env_src = GetEnvironmentStringsW();
@@ -525,14 +835,25 @@ fail:
 }
 
 static bool
+has_non_ascii(const char *s) {
+    for (const unsigned char *p = (const unsigned char *) s; *p; ++p) {
+        if (*p >= 0x80u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
 write_script_file(const char *command, wchar_t out_path[MAX_PATH]) {
     wchar_t temp_dir[MAX_PATH];
     DWORD tlen = GetTempPathW(MAX_PATH, temp_dir);
-    if (!tlen || tlen >= MAX_PATH - 48) {
+    if (!tlen || tlen >= MAX_PATH - 64) {
         return false;
     }
-    int n = swprintf(out_path, MAX_PATH, L"%lsscrcpy-tray-cmd-%lu-%llu.cmd",
+    int n = swprintf(out_path, MAX_PATH, L"%lsjj-scrcpy-cmd-%lu-%lu-%llu.cmd",
                      temp_dir, (unsigned long) GetCurrentProcessId(),
+                     (unsigned long) GetCurrentThreadId(),
                      (unsigned long long) GetTickCount64());
     if (n <= 0 || n >= MAX_PATH) {
         return false;
@@ -541,7 +862,10 @@ write_script_file(const char *command, wchar_t out_path[MAX_PATH]) {
     if (!sc_strbuf_init(&body, strlen(command) + 64)) {
         return false;
     }
-    bool ok = sc_strbuf_append_str(&body, "@echo off\r\nchcp 65001 >nul\r\n");
+    bool ok = sc_strbuf_append_str(&body, "@echo off\r\n");
+    if (ok && has_non_ascii(command)) {
+        ok = sc_strbuf_append_str(&body, "chcp 65001 >nul\r\n");
+    }
     for (const char *p = command; ok && *p; ++p) {
         if (*p == '\n') {
             ok = sc_strbuf_append_str(&body, "\r\n");
@@ -573,32 +897,56 @@ write_script_file(const char *command, wchar_t out_path[MAX_PATH]) {
     return ok;
 }
 
-static DWORD WINAPI
-cmd_thread_proc(LPVOID arg) {
-    struct cmd_job *job = arg;
-    struct sc_adb_cmd_result *res = calloc(1, sizeof(*res));
-    if (!res) {
-        free(job);
-        return 1;
+static bool
+append_win32_arg(struct sc_strbuf *buf, const char *arg) {
+    bool needs_quote = !*arg || strpbrk(arg, " \t\"") != NULL;
+    if (!needs_quote) {
+        return sc_strbuf_append_str(buf, arg);
     }
-    snprintf(res->name, sizeof(res->name), "%s", job->name);
-    res->exit_code = -1;
+    if (!sc_strbuf_append_char(buf, '"')) {
+        return false;
+    }
+    size_t bs = 0;
+    for (const char *p = arg; *p; ++p) {
+        if (*p == '\\') {
+            ++bs;
+        } else if (*p == '"') {
+            for (size_t i = 0; i < bs * 2 + 1; ++i) {
+                if (!sc_strbuf_append_char(buf, '\\')) {
+                    return false;
+                }
+            }
+            bs = 0;
+            if (!sc_strbuf_append_char(buf, '"')) {
+                return false;
+            }
+        } else {
+            for (size_t i = 0; i < bs; ++i) {
+                if (!sc_strbuf_append_char(buf, '\\')) {
+                    return false;
+                }
+            }
+            bs = 0;
+            if (!sc_strbuf_append_char(buf, *p)) {
+                return false;
+            }
+        }
+    }
+    for (size_t i = 0; i < bs * 2; ++i) {
+        if (!sc_strbuf_append_char(buf, '\\')) {
+            return false;
+        }
+    }
+    return sc_strbuf_append_char(buf, '"');
+}
 
-    wchar_t script_path[MAX_PATH] = {0};
-    bool script_created = false;
-    wchar_t *env_block = NULL;
+static bool
+run_process_captured(wchar_t *cmdline, wchar_t *env_block,
+                     ULONGLONG deadline_tick, struct sc_adb_cmd_result *res) {
     HANDLE job_obj = NULL;
     HANDLE out_r = NULL, out_w = NULL, err_r = NULL, err_w = NULL;
     PROCESS_INFORMATION pi = {0};
-
-    if (!write_script_file(job->command, script_path)) {
-        snprintf(res->output, sizeof(res->output),
-                 "Failed to create temporary command script.");
-        goto done;
-    }
-    script_created = true;
-
-    env_block = build_child_env(job->serial);
+    bool ok_ret = false;
 
     SECURITY_ATTRIBUTES sa = {
         .nLength = sizeof(sa),
@@ -608,13 +956,10 @@ cmd_thread_proc(LPVOID arg) {
     if (!CreatePipe(&out_r, &out_w, &sa, 0)
             || !CreatePipe(&err_r, &err_w, &sa, 0)) {
         snprintf(res->output, sizeof(res->output), "Failed to create pipes.");
-        goto done;
+        goto cleanup;
     }
     SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);
-
-    wchar_t cmdline[MAX_PATH + 64];
-    swprintf(cmdline, ARRAY_LEN(cmdline), L"cmd.exe /d /c \"%ls\"", script_path);
 
     STARTUPINFOW si = {
         .cb = sizeof(si),
@@ -632,7 +977,7 @@ cmd_thread_proc(LPVOID arg) {
                                 &jeli, sizeof(jeli));
     }
 
-    DWORD flags = CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
+    DWORD flags = CREATE_NO_WINDOW | (env_block ? CREATE_UNICODE_ENVIRONMENT : 0);
     BOOL ok = CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, flags,
                              env_block, NULL, &si, &pi);
     CloseHandle(out_w);
@@ -641,8 +986,8 @@ cmd_thread_proc(LPVOID arg) {
     err_w = NULL;
     if (!ok) {
         snprintf(res->output, sizeof(res->output),
-                 "Failed to launch shell command (%lu).", GetLastError());
-        goto done;
+                 "Failed to launch command (%lu).", GetLastError());
+        goto cleanup;
     }
     res->launched = true;
     if (job_obj) {
@@ -656,17 +1001,15 @@ cmd_thread_proc(LPVOID arg) {
     HANDLE t_out = CreateThread(NULL, 0, pipe_reader_proc, &r_out, 0, NULL);
     HANDLE t_err = CreateThread(NULL, 0, pipe_reader_proc, &r_err, 0, NULL);
 
-    DWORD waited = 0;
     bool finished = false;
-    while (waited < SC_ADB_CMD_TIMEOUT_MS) {
+    while (GetTickCount64() < deadline_tick) {
         if (atomic_load(&cmd_cancel)) {
             break;
         }
-        if (WaitForSingleObject(pi.hProcess, 200) == WAIT_OBJECT_0) {
+        if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0) {
             finished = true;
             break;
         }
-        waited += 200;
     }
     if (!finished) {
         res->timed_out = !atomic_load(&cmd_cancel);
@@ -690,19 +1033,14 @@ cmd_thread_proc(LPVOID arg) {
         CloseHandle(t_err);
     }
 
-    while (r_out.len > 0 && (out_buf[r_out.len - 1] == '\r'
-            || out_buf[r_out.len - 1] == '\n' || out_buf[r_out.len - 1] == ' ')) {
-        out_buf[--r_out.len] = '\0';
-    }
-    while (r_err.len > 0 && (err_buf[r_err.len - 1] == '\r'
-            || err_buf[r_err.len - 1] == '\n' || err_buf[r_err.len - 1] == ' ')) {
-        err_buf[--r_err.len] = '\0';
-    }
+    trim_trailing_ws(out_buf, &r_out.len);
+    trim_trailing_ws(err_buf, &r_err.len);
     append_output(res->output, sizeof(res->output), out_buf, NULL);
     append_output(res->output, sizeof(res->output), err_buf,
-                  *out_buf ? "[stderr]\n" : NULL);
+                  *out_buf ? " | " : NULL);
+    ok_ret = true;
 
-done:
+cleanup:
     if (pi.hThread) {
         CloseHandle(pi.hThread);
     }
@@ -724,10 +1062,186 @@ done:
     if (err_w) {
         CloseHandle(err_w);
     }
-    if (script_created) {
+    return ok_ret;
+}
+
+struct parsed_adb_line {
+    char **argv;
+    size_t argc;
+};
+
+static bool
+try_run_direct_adb(const struct cmd_job *job, ULONGLONG deadline_tick,
+                   struct sc_adb_cmd_result *res) {
+    struct parsed_adb_line lines[32];
+    size_t line_count = 0;
+
+    const char *p = job->command;
+    bool all_direct = true;
+    while (*p) {
+        const char *start = p;
+        while (*p && *p != '\n' && *p != '\r') {
+            ++p;
+        }
+        size_t len = (size_t) (p - start);
+        while (*p == '\n' || *p == '\r') {
+            ++p;
+        }
+        while (len > 0 && (*start == ' ' || *start == '\t')) {
+            ++start;
+            --len;
+        }
+        while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t')) {
+            --len;
+        }
+        if (!len) {
+            continue;
+        }
+        if (line_count >= ARRAY_LEN(lines)) {
+            all_direct = false;
+            break;
+        }
+        char *copy = malloc(len + 1);
+        if (!copy) {
+            all_direct = false;
+            break;
+        }
+        memcpy(copy, start, len);
+        copy[len] = '\0';
+        bool ok = sc_adb_cmds_parse_direct_adb(copy, &lines[line_count].argv,
+                                               &lines[line_count].argc);
+        free(copy);
+        if (!ok) {
+            all_direct = false;
+            break;
+        }
+        ++line_count;
+    }
+
+    if (!all_direct || line_count == 0) {
+        for (size_t i = 0; i < line_count; ++i) {
+            sc_adb_cmds_free_argv(lines[i].argv, lines[i].argc);
+        }
+        return false;
+    }
+
+    wchar_t exe_dir[MAX_PATH];
+    get_exe_dir(exe_dir);
+    wchar_t adb_path_w[MAX_PATH];
+    if (*exe_dir) {
+        swprintf(adb_path_w, MAX_PATH, L"%ls\\adb.exe", exe_dir);
+        if (GetFileAttributesW(adb_path_w) == INVALID_FILE_ATTRIBUTES) {
+            wcscpy(adb_path_w, L"adb.exe");
+        }
+    } else {
+        wcscpy(adb_path_w, L"adb.exe");
+    }
+    char *adb_utf8 = sc_str_from_wchars(adb_path_w);
+
+    res->exit_code = 0;
+    for (size_t i = 0; i < line_count; ++i) {
+        if (atomic_load(&cmd_cancel) || GetTickCount64() >= deadline_tick) {
+            res->timed_out = !atomic_load(&cmd_cancel);
+            break;
+        }
+        // Only inject -s <serial> if the user did not already pass -s.
+        bool has_s = false;
+        for (size_t j = 0; j < lines[i].argc; ++j) {
+            if (strcmp(lines[i].argv[j], "-s") == 0) {
+                has_s = true;
+                break;
+            }
+        }
+        struct sc_strbuf cmd_utf8;
+        if (!sc_strbuf_init(&cmd_utf8, 128)) {
+            res->exit_code = -1;
+            break;
+        }
+        bool ok = append_win32_arg(&cmd_utf8, adb_utf8 ? adb_utf8 : "adb.exe");
+        if (ok && *job->serial && !has_s) {
+            ok = sc_strbuf_append_str(&cmd_utf8, " -s ")
+              && append_win32_arg(&cmd_utf8, job->serial);
+        }
+        for (size_t j = 0; ok && j < lines[i].argc; ++j) {
+            ok = sc_strbuf_append_char(&cmd_utf8, ' ')
+              && append_win32_arg(&cmd_utf8, lines[i].argv[j]);
+        }
+        wchar_t *wcmd = ok ? sc_str_to_wchars(cmd_utf8.s) : NULL;
+        free(cmd_utf8.s);
+        if (!wcmd) {
+            res->exit_code = -1;
+            break;
+        }
+        run_process_captured(wcmd, NULL, deadline_tick, res);
+        free(wcmd);
+        if (res->timed_out || res->exit_code != 0) {
+            break;
+        }
+    }
+
+    free(adb_utf8);
+    for (size_t i = 0; i < line_count; ++i) {
+        sc_adb_cmds_free_argv(lines[i].argv, lines[i].argc);
+    }
+    return true;
+}
+
+static DWORD WINAPI
+cmd_thread_proc(LPVOID arg) {
+    struct cmd_job *job = arg;
+    ULONGLONG start_tick = GetTickCount64();
+    ULONGLONG deadline_tick = start_tick + SC_ADB_CMD_TIMEOUT_MS;
+
+    struct sc_adb_cmd_result *res = calloc(1, sizeof(*res));
+    if (!res) {
+        free(job);
+        return 1;
+    }
+    snprintf(res->name, sizeof(res->name), "%s", job->name);
+    res->exit_code = -1;
+
+    // Tier 1: Direct adb.exe (fastest; skips cmd.exe and temp file).
+    if (try_run_direct_adb(job, deadline_tick, res)) {
+        goto done;
+    }
+
+    wchar_t *env_block = build_child_env(job->serial);
+    bool is_single_line = strchr(job->command, '\n') == NULL;
+
+    // Tier 2: Direct cmd.exe /d /c <command> for single-line shell commands.
+    if (is_single_line && strlen(job->command) < 3800) {
+        wchar_t *wcmd_body = sc_str_to_wchars(job->command);
+        if (wcmd_body) {
+            size_t cap = wcslen(wcmd_body) + 32;
+            wchar_t *cmdline = malloc(cap * sizeof(*cmdline));
+            if (cmdline) {
+                swprintf(cmdline, cap, L"cmd.exe /d /c %ls", wcmd_body);
+                run_process_captured(cmdline, env_block, deadline_tick, res);
+                free(cmdline);
+                free(wcmd_body);
+                free(env_block);
+                goto done;
+            }
+            free(wcmd_body);
+        }
+    }
+
+    // Tier 3: Temporary .cmd script for multi-line general shell commands.
+    wchar_t script_path[MAX_PATH] = {0};
+    if (write_script_file(job->command, script_path)) {
+        wchar_t cmdline[MAX_PATH + 64];
+        swprintf(cmdline, ARRAY_LEN(cmdline), L"cmd.exe /d /c \"%ls\"",
+                 script_path);
+        run_process_captured(cmdline, env_block, deadline_tick, res);
         DeleteFileW(script_path);
+    } else {
+        snprintf(res->output, sizeof(res->output),
+                 "Failed to create temporary command script.");
     }
     free(env_block);
+
+done:
+    res->duration_ms = (uint32_t) (GetTickCount64() - start_tick);
     free(job);
     if (!atomic_load(&cmd_cancel)) {
         if (!sc_push_event_with_data(SC_EVENT_ADB_CMD_FINISHED, res)) {
@@ -737,6 +1251,19 @@ done:
         free(res);
     }
     return 0;
+}
+
+static void
+reap_finished_locked(void) {
+    size_t write_idx = 0;
+    for (size_t i = 0; i < active_count; ++i) {
+        if (WaitForSingleObject(active_threads[i], 0) == WAIT_OBJECT_0) {
+            CloseHandle(active_threads[i]);
+        } else {
+            active_threads[write_idx++] = active_threads[i];
+        }
+    }
+    active_count = write_idx;
 }
 
 bool
@@ -756,15 +1283,11 @@ sc_adb_cmds_run_async(const char *serial, const char *name,
     snprintf(job->command, sizeof(job->command), "%s", command);
 
     AcquireSRWLockExclusive(&cmd_lock);
-    if (cmd_thread) {
-        if (WaitForSingleObject(cmd_thread, 0) == WAIT_OBJECT_0) {
-            CloseHandle(cmd_thread);
-            cmd_thread = NULL;
-        } else {
-            ReleaseSRWLockExclusive(&cmd_lock);
-            free(job);
-            return false;
-        }
+    reap_finished_locked();
+    if (active_count >= SC_ADB_MAX_CONCURRENT) {
+        ReleaseSRWLockExclusive(&cmd_lock);
+        free(job);
+        return false;
     }
     atomic_store(&cmd_cancel, false);
     HANDLE h = CreateThread(NULL, 0, cmd_thread_proc, job, 0, NULL);
@@ -773,7 +1296,7 @@ sc_adb_cmds_run_async(const char *serial, const char *name,
         free(job);
         return false;
     }
-    cmd_thread = h;
+    active_threads[active_count++] = h;
     ReleaseSRWLockExclusive(&cmd_lock);
     return true;
 }
@@ -781,13 +1304,22 @@ sc_adb_cmds_run_async(const char *serial, const char *name,
 void
 sc_adb_cmds_shutdown(void) {
     atomic_store(&cmd_cancel, true);
+    HANDLE local[SC_ADB_MAX_CONCURRENT];
+    size_t count = 0;
+
     AcquireSRWLockExclusive(&cmd_lock);
-    HANDLE h = cmd_thread;
-    cmd_thread = NULL;
+    count = active_count;
+    for (size_t i = 0; i < count; ++i) {
+        local[i] = active_threads[i];
+    }
+    active_count = 0;
     ReleaseSRWLockExclusive(&cmd_lock);
-    if (h) {
-        WaitForSingleObject(h, 5000);
-        CloseHandle(h);
+
+    if (count > 0) {
+        WaitForMultipleObjects((DWORD) count, local, TRUE, 5000);
+        for (size_t i = 0; i < count; ++i) {
+            CloseHandle(local[i]);
+        }
     }
 }
 

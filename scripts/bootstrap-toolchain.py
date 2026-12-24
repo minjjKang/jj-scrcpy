@@ -71,7 +71,7 @@ def file_sha256(path: Path) -> str:
 def fetch_expected_sha256(package: dict[str, str]) -> str:
     if "sha256" in package:
         return package["sha256"].lower()
-    req = urllib.request.Request(package["sha256_url"], headers={"User-Agent": "scrcpy-tray-bootstrap"})
+    req = urllib.request.Request(package["sha256_url"], headers={"User-Agent": "jj-scrcpy-bootstrap"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         text = resp.read().decode("utf-8")
     target = package["filename"]
@@ -97,7 +97,7 @@ def download_verified(package: dict[str, str], directory: Path) -> tuple[Path, s
     tmp.unlink(missing_ok=True)
     print(f"[download] {package['url']}")
     try:
-        req = urllib.request.Request(package["url"], headers={"User-Agent": "scrcpy-tray-bootstrap"})
+        req = urllib.request.Request(package["url"], headers={"User-Agent": "jj-scrcpy-bootstrap"})
         with urllib.request.urlopen(req, timeout=180) as response:
             with tmp.open("wb") as output:
                 shutil.copyfileobj(response, output)

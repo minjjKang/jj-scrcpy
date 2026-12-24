@@ -12,7 +12,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $distDir = Join-Path $repoRoot 'dist'
 $releaseDir = if ([IO.Path]::IsPathRooted($ReleaseDirectory)) { $ReleaseDirectory } else { Join-Path $repoRoot $ReleaseDirectory }
 $makensis = Join-Path $repoRoot '.toolchain\w64devkit\bin\makensis.exe'
-$nsiScript = Join-Path $repoRoot 'installer\scrcpy-tray.nsi'
+$nsiScript = Join-Path $repoRoot 'installer\jj-scrcpy.nsi'
 $iconPath = Join-Path $repoRoot 'app\data\icon.ico'
 
 if (-not $SkipBuild) {
@@ -23,8 +23,8 @@ if (-not $SkipBuild) {
     }
 }
 
-if (-not (Test-Path -LiteralPath (Join-Path $distDir 'scrcpy-tray.exe') -PathType Leaf)) {
-    throw "dist\scrcpy-tray.exe not found. Run without -SkipBuild first."
+if (-not (Test-Path -LiteralPath (Join-Path $distDir 'jj-scrcpy.exe') -PathType Leaf)) {
+    throw "dist\jj-scrcpy.exe not found. Run without -SkipBuild first."
 }
 if (-not (Test-Path -LiteralPath $makensis -PathType Leaf)) {
     throw "makensis.exe not found at $makensis"
@@ -35,9 +35,9 @@ if (Test-Path -LiteralPath $releaseDir) {
 }
 New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
 
-$installerName = "scrcpy-tray-Setup-v$Version-win64.exe"
+$installerName = "jj-scrcpy-Setup-v$Version-win64.exe"
 $installerPath = Join-Path $releaseDir $installerName
-$portableName = "scrcpy-tray-v$Version-win64-portable.zip"
+$portableName = "jj-scrcpy-v$Version-win64-portable.zip"
 $portablePath = Join-Path $releaseDir $portableName
 $checksumsPath = Join-Path $releaseDir 'SHA256SUMS.txt'
 

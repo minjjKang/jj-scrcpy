@@ -95,7 +95,7 @@ main_scrcpy(int argc, char *argv[]) {
             && !args.opts.record_filename && !args.opts.tcpip) {
         HANDLE instance = NULL;
         if (!args.tray.allow_multiple && !args.tray.smoke_test_ms) {
-            instance = CreateMutexW(NULL, FALSE, L"Local\\ScrcpyTraySingleInstance");
+            instance = CreateMutexW(NULL, FALSE, L"Local\\JjScrcpySingleInstance");
             if (!instance) {
                 ret = SCRCPY_EXIT_FAILURE;
                 goto end;
