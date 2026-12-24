@@ -1,0 +1,31 @@
+#ifndef SC_WIN_HOST_H
+#define SC_WIN_HOST_H
+
+#include <winsock2.h>
+#include <windows.h>
+#include "options.h"
+#include "reconnect_fsm.h"
+
+#define SC_HOST_CLASS L"ScrcpyTrayHostWindow"
+#define SC_ACTIVATE_MESSAGE L"ScrcpyTrayActivateWindow"
+#define SC_SHUTDOWN_MESSAGE L"ScrcpyTrayShutdownForUpdate"
+
+struct sc_win_host;
+struct sc_win_host *sc_win_host_create(const struct scrcpy_options *options);
+void sc_win_host_destroy(struct sc_win_host *host);
+void sc_win_host_visible(struct sc_win_host *host, bool visible);
+void sc_win_host_update(struct sc_win_host *host,
+                        const struct sc_adb_device_list *list,
+                        const struct sc_reconnect_fsm *fsm);
+void sc_win_host_set_update_state(struct sc_win_host *host, bool available,
+                                  bool downloading, const char *version);
+void sc_win_host_notify(struct sc_win_host *host, const char *title,
+                        const char *body);
+void sc_win_host_resize(void *userdata, int width, int height);
+void sc_win_host_fullscreen(void *userdata, bool fullscreen);
+void sc_win_host_title(void *userdata, const char *title);
+HWND sc_win_host_get_hwnd(struct sc_win_host *host);
+HWND sc_win_host_get_canvas_hwnd(struct sc_win_host *host);
+HWND sc_win_host_get_combo_hwnd(struct sc_win_host *host);
+
+#endif
