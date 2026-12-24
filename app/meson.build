@@ -91,6 +91,7 @@ if host_machine.system() == 'windows'
         'src/app_tray.c',
         'src/sys/win/win_host.c',
         'src/sys/win/updater.c',
+        'src/sys/win/adb_commands.c',
         'src/sys/win/file.c',
         'src/sys/win/process.c',
         windows.compile_resources('scrcpy-windows.rc'),
@@ -302,6 +303,13 @@ if get_option('tests') or get_option('buildtype') == 'debug'
         ['test_updater', [
             'tests/test_updater.c',
             'src/sys/win/updater.c',
+            'src/util/log.c',
+            'src/util/str.c',
+            'src/util/strbuf.c',
+        ]],
+        ['test_adb_commands', [
+            'tests/test_adb_commands.c',
+            'src/sys/win/adb_commands.c',
             'src/util/log.c',
             'src/util/str.c',
             'src/util/strbuf.c',

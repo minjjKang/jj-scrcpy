@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = '1.0.0',
+    [string]$Version = '1.0.1',
     [switch]$SkipBuild,
     [string]$ReleaseDirectory = 'out'
 )
@@ -17,7 +17,7 @@ $iconPath = Join-Path $repoRoot 'app\data\icon.ico'
 
 if (-not $SkipBuild) {
     $buildScript = Join-Path $PSScriptRoot 'build.ps1'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $buildScript -Release -Tests
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $buildScript -Release -Tests -TrayVersion $Version
     if ($LASTEXITCODE -ne 0) {
         throw "build.ps1 failed with exit code $LASTEXITCODE"
     }

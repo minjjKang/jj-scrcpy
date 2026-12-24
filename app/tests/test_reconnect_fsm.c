@@ -70,6 +70,21 @@ main(void) {
         a = sc_reconnect_fsm_poll(&f, now);
         assert(a.type == SC_FSM_ACTION_START && !strcmp(a.serial, target));
         gen = a.generation;
+
+        // Re-selecting the same connecting device must not retire or reconnect.
+        assert(sc_reconnect_fsm_select_device(&f, target, &list));
+        assert(f.state == SC_FSM_CONNECTING);
+        assert(f.active_generation == gen);
+        assert(sc_reconnect_fsm_poll(&f, now).type == SC_FSM_ACTION_NONE);
+
+        // Re-selecting the same streaming device must also be a no-op.
+        if (!i) {
+            sc_reconnect_fsm_session_connected(&f, gen);
+            assert(sc_reconnect_fsm_select_device(&f, target, &list));
+            assert(f.state == SC_FSM_STREAMING);
+            assert(f.active_generation == gen);
+            assert(sc_reconnect_fsm_poll(&f, now).type == SC_FSM_ACTION_NONE);
+        }
     }
     sc_reconnect_fsm_hide_to_tray(&f);
     assert(sc_reconnect_fsm_poll(&f, now).type == SC_FSM_ACTION_RETIRE);

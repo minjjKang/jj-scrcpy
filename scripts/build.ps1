@@ -5,7 +5,8 @@ param(
     [string]$ConfigPath = '.toolchain\build.local.json',
     [switch]$Release,
     [switch]$Tests,
-    [switch]$Reconfigure
+    [switch]$Reconfigure,
+    [string]$TrayVersion = ''
 )
 
 Set-StrictMode -Version Latest
@@ -55,6 +56,9 @@ try {
         "-Dstrip=$stripFlag"
     )
 
+    if ($TrayVersion) {
+        $mesonArgs += "-Dtray_version=$TrayVersion"
+    }
     $coreData = Join-Path $resolvedBuild 'meson-private\coredata.dat'
     if (-not (Test-Path -LiteralPath $coreData)) {
         Write-Host "[meson] setup $resolvedBuild ($buildType)"

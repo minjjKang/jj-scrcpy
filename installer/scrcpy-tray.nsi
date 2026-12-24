@@ -2,7 +2,7 @@
 Unicode true
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.0.0"
+  !define APP_VERSION "1.0.1"
 !endif
 !ifndef DIST_DIR
   !define DIST_DIR "..\dist"

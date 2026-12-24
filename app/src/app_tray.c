@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "sys/win/adb_commands.h"
 #include "sys/win/updater.h"
 #include "sys/win/win_host.h"
 #include "adb/adb.h"
@@ -30,6 +31,7 @@ struct sc_tray_app {
     bool has_pending_update;
     bool update_downloading;
     struct sc_update_info pending_update;
+    struct sc_custom_adb_cmd_list adb_cmds;
 };
 
 static void
@@ -39,6 +41,34 @@ show_msg(struct sc_tray_app *app, const char *text, UINT flags) {
         MessageBoxW(sc_win_host_get_hwnd(app->host), wtext, L"scrcpy-tray",
                     flags);
         free(wtext);
+    }
+}
+
+static bool
+device_ready_for_cmd(const struct sc_tray_app *app) {
+    return app->fsm.online && *app->fsm.target_serial;
+}
+
+static void
+sync_command_menu(struct sc_tray_app *app) {
+    sc_win_host_set_commands(app->host, &app->adb_cmds,
+                             device_ready_for_cmd(app));
+}
+
+static void
+run_custom_command(struct sc_tray_app *app, size_t index) {
+    if (!device_ready_for_cmd(app)) {
+        show_msg(app, "No connected device to send command to.",
+                 MB_OK | MB_ICONWARNING);
+        return;
+    }
+    if (index >= app->adb_cmds.count) {
+        return;
+    }
+    const struct sc_custom_adb_cmd *cmd = &app->adb_cmds.items[index];
+    if (!sc_adb_cmds_run_async(app->fsm.target_serial, cmd->name, cmd->command)) {
+        show_msg(app, "Another custom ADB command is already running.",
+                 MB_OK | MB_ICONINFORMATION);
     }
 }
 
@@ -142,6 +172,52 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
                 sc_reconnect_fsm_request_exit(f);
             }
             break;
+        case SC_EVENT_UI_RUN_ADB_CMD:
+            run_custom_command(app, (size_t) (uintptr_t) event->user.data1);
+            return false;
+        case SC_EVENT_UI_MANAGE_ADB_CMDS: {
+            bool add_mode = event->user.data1 != NULL;
+            int run_idx = -1;
+            bool changed = sc_win_host_manage_commands_dialog(
+                app->host, &app->adb_cmds, add_mode,
+                device_ready_for_cmd(app), &run_idx);
+            if (changed) {
+                sc_adb_cmds_save(&app->adb_cmds);
+                sync_command_menu(app);
+            }
+            if (run_idx >= 0) {
+                run_custom_command(app, (size_t) run_idx);
+            }
+            return false;
+        }
+        case SC_EVENT_ADB_CMD_FINISHED: {
+            struct sc_adb_cmd_result *res = event->user.data1;
+            if (!res) {
+                return false;
+            }
+            if (res->exit_code == 0 && !res->timed_out && !*res->output) {
+                char tip[192];
+                snprintf(tip, sizeof(tip), "Command '%s' succeeded.", res->name);
+                sc_win_host_notify(app->host, "ADB Command", tip);
+            } else {
+                char msg[2304];
+                if (res->timed_out) {
+                    snprintf(msg, sizeof(msg),
+                             "Command '%s' timed out.\n%s%s",
+                             res->name, *res->output ? "\n" : "", res->output);
+                } else {
+                    snprintf(msg, sizeof(msg),
+                             "Command '%s' exited with code %d.%s%s",
+                             res->name, res->exit_code,
+                             *res->output ? "\n\n" : "", res->output);
+                }
+                UINT icon = (res->exit_code == 0 && !res->timed_out)
+                          ? MB_ICONINFORMATION : MB_ICONWARNING;
+                show_msg(app, msg, MB_OK | icon);
+            }
+            free(res);
+            return false;
+        }
         case SC_EVENT_UI_CHECK_UPDATES:
             if (!sc_updater_check_async(true)) {
                 show_msg(app, "An update check or download is already running.",
@@ -234,16 +310,19 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
         case SC_EVENT_SESSION_FAILED:
             sc_reconnect_fsm_session_failed(f, gen, sc_tick_now());
             break;
-        case SC_EVENT_SESSION_RETIRED:
-            if (f->state == SC_FSM_RETIRING && !f->retire_pending
-                    && gen == f->active_generation) {
-                if (SDL_WasInit(SDL_INIT_AUDIO)) {
-                    SDL_QuitSubSystem(SDL_INIT_AUDIO);
-                }
+            case SC_EVENT_SESSION_RETIRED:
+                if (f->state == SC_FSM_RETIRING && !f->retire_pending
+                        && gen == f->active_generation) {
+                    if (SDL_WasInit(SDL_INIT_AUDIO)) {
+                        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+                    }
                 sc_screen_enter_waiting(&app->screen);
+                sc_screen_set_status_text(&app->screen, "Disconnected");
+                SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T) -1,
+                                         (SIZE_T) -1);
                 sc_reconnect_fsm_session_retired(f, gen);
-            }
-            break;
+                }
+                break;
         default:
             if (!sc_screen_handle_event(&app->screen, event)) {
                 sc_reconnect_fsm_session_failed(f, f->active_generation,
@@ -305,6 +384,7 @@ run_loop(struct sc_tray_app *app, int smoke_ms) {
         struct sc_fsm_action a = sc_reconnect_fsm_poll(f, now);
         switch (a.type) {
             case SC_FSM_ACTION_START:
+                sc_screen_set_status_text(&app->screen, "Connecting...");
                 app->session = sc_session_create(a.generation, app->opts, a.serial);
                 if (!app->session || !sc_session_start_server(app->session)) {
                     sc_reconnect_fsm_session_failed(f, a.generation, now);
@@ -315,6 +395,7 @@ run_loop(struct sc_tray_app *app, int smoke_ms) {
                 if (app->session) {
                     sc_session_request_stop(app->session);
                     sc_screen_detach(&app->screen);
+                    sc_screen_set_status_text(&app->screen, "Disconnected");
                     if (app->opts->gamepad_input_mode != SC_GAMEPAD_INPUT_MODE_DISABLED
                             && SDL_WasInit(SDL_INIT_GAMEPAD)) {
                         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
@@ -323,6 +404,7 @@ run_loop(struct sc_tray_app *app, int smoke_ms) {
                                                  a.generation);
                     app->session = NULL;
                 } else {
+                    sc_screen_set_status_text(&app->screen, "Disconnected");
                     sc_reconnect_fsm_session_retired(f, a.generation);
                 }
                 dirty = true;
@@ -334,6 +416,7 @@ run_loop(struct sc_tray_app *app, int smoke_ms) {
         }
         if (dirty) {
             sc_win_host_update(app->host, &app->devices, f);
+            sync_command_menu(app);
             dirty = false;
         }
         sc_tick deadline = MIN(smoke, shutdown_limit);
@@ -371,6 +454,9 @@ drain_events(void) {
         free(e.user.data1);
     }
     while (sc_dequeue_event(SC_EVENT_UPDATE_FAILED, &e)) {
+        free(e.user.data1);
+    }
+    while (sc_dequeue_event(SC_EVENT_ADB_CMD_FINISHED, &e)) {
         free(e.user.data1);
     }
 }
@@ -414,6 +500,7 @@ scrcpy_tray_run(const struct scrcpy_options *options,
     struct sc_screen_params params = {
         .native_hwnd = sc_win_host_get_canvas_hwnd(app.host),
         .host_resize_cb = sc_win_host_resize,
+        .host_aspect_cb = sc_win_host_set_aspect,
         .host_fullscreen_cb = sc_win_host_fullscreen,
         .host_title_cb = sc_win_host_title,
         .host_userdata = app.host,
@@ -426,6 +513,10 @@ scrcpy_tray_run(const struct scrcpy_options *options,
     if (!sc_screen_init(&app.screen, &params)) {
         goto destroy_host;
     }
+    sc_screen_set_status_text(&app.screen, "Disconnected");
+    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T) -1, (SIZE_T) -1);
+    sc_adb_cmds_load(&app.adb_cmds);
+    sync_command_menu(&app);
     if (!sc_session_retirement_start(&app.retirement)) {
         goto destroy_screen;
     }
@@ -439,9 +530,11 @@ scrcpy_tray_run(const struct scrcpy_options *options,
         }
         sc_adb_tracker_stop(app.tracker);
     }
+    sc_adb_cmds_shutdown();
     sc_updater_shutdown();
     sc_session_retirement_stop(&app.retirement);
     drain_events();
+    sc_adb_cmds_destroy(&app.adb_cmds);
     sc_main_thread_stop();
 destroy_screen:
     sc_screen_interrupt(&app.screen);

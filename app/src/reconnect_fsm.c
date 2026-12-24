@@ -63,6 +63,11 @@ sc_reconnect_fsm_select_device(struct sc_reconnect_fsm *f, const char *serial,
     if (!serial || strlen(serial) >= sizeof(f->target_serial) || f->exiting) {
         return false;
     }
+    if (strcmp(f->target_serial, serial) == 0
+            && (f->state == SC_FSM_STREAMING || f->state == SC_FSM_CONNECTING)
+            && !f->retire_pending) {
+        return true;
+    }
     memmove(f->target_serial, serial, strlen(serial) + 1);
     sc_reconnect_fsm_reconnect_now(f);
     sc_reconnect_fsm_devices_updated(f, list);

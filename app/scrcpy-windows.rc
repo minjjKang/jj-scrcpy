@@ -3,20 +3,20 @@
 0 ICON "data/icon.ico"
 1 RT_MANIFEST "scrcpy-windows.manifest"
 2 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,0,1,0
+PRODUCTVERSION 1,0,1,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
     BLOCK "040904E4"
     BEGIN
       VALUE "FileDescription", "scrcpy-tray - Lightweight Android screen mirroring (scrcpy 5.2)"
-      VALUE "FileVersion", "1.0.0"
+      VALUE "FileVersion", "1.0.1"
       VALUE "InternalName", "scrcpy-tray"
       VALUE "LegalCopyright", "Romain Vimont, Genymobile; scrcpy-tray contributors"
       VALUE "OriginalFilename", "scrcpy-tray.exe"
       VALUE "ProductName", "scrcpy-tray"
-      VALUE "ProductVersion", "1.0.0"
+      VALUE "ProductVersion", "1.0.1"
     END
   END
   BLOCK "VarFileInfo"

@@ -70,11 +70,17 @@ struct sc_screen {
 
     void *native_hwnd;
     void (*host_resize_cb)(void *userdata, int content_w, int content_h);
+    void (*host_aspect_cb)(void *userdata, int content_w, int content_h);
     void (*host_fullscreen_cb)(void *userdata, bool fullscreen);
     void (*host_title_cb)(void *userdata, const char *title);
     void *host_userdata;
     bool waiting;
+    bool has_sized_once;
     bool host_fullscreen;
+    SDL_Texture *status_tex;
+    int status_tex_w;
+    int status_tex_h;
+    char status_text[64];
     SDL_Window *window;
     SDL_Renderer *renderer;
 #ifdef SC_DISPLAY_FORCE_OPENGL_CORE_PROFILE
@@ -123,6 +129,7 @@ struct sc_screen {
 struct sc_screen_params {
     void *native_hwnd;
     void (*host_resize_cb)(void *userdata, int content_w, int content_h);
+    void (*host_aspect_cb)(void *userdata, int content_w, int content_h);
     void (*host_fullscreen_cb)(void *userdata, bool fullscreen);
     void (*host_title_cb)(void *userdata, const char *title);
     void *host_userdata;
@@ -173,6 +180,7 @@ void sc_screen_detach(struct sc_screen *screen);
 bool sc_screen_rebind(struct sc_screen *screen,
                       const struct sc_screen_bind_params *params);
 void sc_screen_enter_waiting(struct sc_screen *screen);
+void sc_screen_set_status_text(struct sc_screen *screen, const char *text);
 
 // initialize screen, create window, renderer and texture (window is hidden)
 bool

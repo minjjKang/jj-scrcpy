@@ -14,6 +14,7 @@
 #include "options.h"
 #include "util/log.h"
 #include "util/sdl.h"
+#include "util/str.h"
 
 #define DISPLAY_MARGINS 96
 
@@ -290,10 +291,43 @@ sc_screen_update_content_rect(struct sc_screen *screen) {
 // Set the update_content_rect flag if the window or content size may have
 // changed, so that the content rectangle is recomputed
 static void
+clear_status_texture(struct sc_screen *screen) {
+    if (screen->status_tex) {
+        SDL_DestroyTexture(screen->status_tex);
+        screen->status_tex = NULL;
+    }
+    screen->status_tex_w = 0;
+    screen->status_tex_h = 0;
+}
+
+static void
 sc_screen_render(struct sc_screen *screen, bool update_content_rect) {
     if (screen->waiting || !screen->window_shown) {
         SDL_SetRenderDrawColor(screen->renderer, 20, 22, 26, 255);
         sc_sdl_render_clear(screen->renderer);
+        if (screen->status_tex && screen->status_tex_w > 0
+                && screen->status_tex_h > 0) {
+            int ow = 0, oh = 0;
+            if (SDL_GetCurrentRenderOutputSize(screen->renderer, &ow, &oh)
+                    && ow > 0 && oh > 0) {
+                float w = (float) screen->status_tex_w;
+                float h = (float) screen->status_tex_h;
+                float max_w = (float) MAX(1, ow - 24);
+                float max_h = (float) MAX(1, oh - 24);
+                if (w > max_w || h > max_h) {
+                    float scale = MIN(max_w / w, max_h / h);
+                    w *= scale;
+                    h *= scale;
+                }
+                SDL_FRect dst = {
+                    .x = (float) (int) (((float) ow - w) * 0.5f),
+                    .y = (float) (int) (((float) oh - h) * 0.5f),
+                    .w = w,
+                    .h = h,
+                };
+                SDL_RenderTexture(screen->renderer, screen->status_tex, NULL, &dst);
+            }
+        }
         SDL_RenderPresent(screen->renderer);
         return;
     }
@@ -385,14 +419,10 @@ sc_screen_request_resize_display(struct sc_screen *screen, uint16_t width,
 
 static void
 sc_screen_on_resize(struct sc_screen *screen, const SDL_WindowEvent *event) {
-    if (screen->waiting) {
+    if (screen->waiting || !screen->window_shown) {
         if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
             sc_screen_render(screen, false);
         }
-        return;
-    }
-    // This event can be triggered before the window is shown
-    if (!screen->window_shown) {
         return;
     }
 
@@ -573,11 +603,17 @@ sc_screen_init(struct sc_screen *screen,
                const struct sc_screen_params *params) {
     screen->native_hwnd = params->native_hwnd;
     screen->host_resize_cb = params->host_resize_cb;
+    screen->host_aspect_cb = params->host_aspect_cb;
     screen->host_fullscreen_cb = params->host_fullscreen_cb;
     screen->host_title_cb = params->host_title_cb;
     screen->host_userdata = params->host_userdata;
     screen->host_fullscreen = false;
     screen->waiting = params->native_hwnd != NULL;
+    screen->has_sized_once = false;
+    screen->status_tex = NULL;
+    screen->status_tex_w = 0;
+    screen->status_tex_h = 0;
+    screen->status_text[0] = '\0';
     screen->controller = params->controller;
 
     screen->resize_pending = false;
@@ -842,6 +878,30 @@ error_destroy_mutex:
 
 static void
 sc_screen_show_initial_window(struct sc_screen *screen) {
+    clear_status_texture(screen);
+    screen->status_text[0] = '\0';
+
+    if (screen->native_hwnd && screen->has_sized_once) {
+        if (screen->host_aspect_cb) {
+            screen->host_aspect_cb(screen->host_userdata,
+                                   screen->content_size.width,
+                                   screen->content_size.height);
+        }
+        if (screen->flex_display) {
+            struct sc_size cur = sc_screen_get_window_size(screen);
+            sc_screen_request_resize_display(screen, cur.width, cur.height);
+        }
+        if (screen->req.fullscreen && !screen->host_fullscreen) {
+            sc_screen_toggle_fullscreen(screen);
+        }
+        if (screen->req.start_fps_counter) {
+            sc_fps_counter_start(&screen->fps_counter);
+        }
+        screen->window_shown = true;
+        sc_screen_update_content_rect(screen);
+        return;
+    }
+
     int x = screen->req.x != SC_WINDOW_POSITION_UNDEFINED
           ? screen->req.x : (int) SDL_WINDOWPOS_CENTERED;
     int y = screen->req.y != SC_WINDOW_POSITION_UNDEFINED
@@ -861,12 +921,22 @@ sc_screen_show_initial_window(struct sc_screen *screen) {
         sc_screen_track_resize(screen, window_size);
     }
 
-    assert(is_windowed(screen));
-    set_aspect_ratio(screen, screen->content_size);
-    sc_screen_set_window_size(screen, window_size);
-    if (!screen->native_hwnd) {
+    if (screen->native_hwnd) {
+        if (is_windowed(screen)) {
+            set_aspect_ratio(screen, screen->content_size);
+            sc_screen_set_window_size(screen, window_size);
+        } else if (screen->host_aspect_cb) {
+            screen->host_aspect_cb(screen->host_userdata,
+                                   screen->content_size.width,
+                                   screen->content_size.height);
+        }
+    } else {
+        assert(is_windowed(screen));
+        set_aspect_ratio(screen, screen->content_size);
+        sc_screen_set_window_size(screen, window_size);
         sc_sdl_set_window_position(screen->window, position);
     }
+    screen->has_sized_once = true;
 
     if (screen->req.fullscreen && !screen->host_fullscreen) {
         sc_screen_toggle_fullscreen(screen);
@@ -925,6 +995,7 @@ sc_screen_destroy(struct sc_screen *screen) {
     if (screen->tex.interop) {
         sc_texture_destroy(&screen->tex);
     }
+    clear_status_texture(screen);
     av_frame_free(&screen->frame);
     if (screen->resume_frame) {
         av_frame_free(&screen->resume_frame);
@@ -1503,6 +1574,112 @@ sc_screen_convert_window_to_frame_coords(struct sc_screen *screen,
     }
 
     return result;
+}
+
+void
+sc_screen_set_status_text(struct sc_screen *screen, const char *text) {
+    if (!screen || !screen->renderer) {
+        return;
+    }
+    const char *next = text ? text : "";
+    bool same = strcmp(screen->status_text, next) == 0;
+    if (same && (!*next || screen->status_tex)) {
+        return;
+    }
+    strncpy(screen->status_text, next, sizeof(screen->status_text) - 1);
+    screen->status_text[sizeof(screen->status_text) - 1] = '\0';
+    clear_status_texture(screen);
+
+#ifdef _WIN32
+    if (*next) {
+        wchar_t *wide = sc_str_to_wchars(next);
+        if (wide) {
+            UINT dpi = 96;
+            if (screen->native_hwnd) {
+                typedef UINT (WINAPI *dpi_fn)(HWND);
+                dpi_fn get_dpi = (dpi_fn) (void *) GetProcAddress(
+                    GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+                if (get_dpi) {
+                    dpi = get_dpi((HWND) screen->native_hwnd);
+                }
+            }
+            HDC screen_dc = GetDC(NULL);
+            HDC mem_dc = CreateCompatibleDC(screen_dc);
+            if (screen_dc) {
+                ReleaseDC(NULL, screen_dc);
+            }
+            int font_h = -MulDiv(24, (int) dpi, 96);
+            HFONT font = CreateFontW(font_h, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE,
+                                     FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                     CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                     DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+            if (mem_dc && font) {
+                HGDIOBJ old_font = SelectObject(mem_dc, font);
+                RECT measure = {0, 0, 0, 0};
+                DrawTextW(mem_dc, wide, -1, &measure,
+                          DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
+                int pad_x = MulDiv(24, (int) dpi, 96);
+                int pad_y = MulDiv(12, (int) dpi, 96);
+                int w = MAX(16, (int) (measure.right - measure.left) + pad_x * 2);
+                int h = MAX(16, (int) (measure.bottom - measure.top) + pad_y * 2);
+
+                BITMAPINFO bmi = {0};
+                bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
+                bmi.bmiHeader.biWidth = w;
+                bmi.bmiHeader.biHeight = -h; // top-down DIB
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
+
+                void *bits = NULL;
+                HBITMAP dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS,
+                                               &bits, NULL, 0);
+                if (dib && bits) {
+                    HGDIOBJ old_bmp = SelectObject(mem_dc, dib);
+                    RECT rc = {0, 0, w, h};
+                    HBRUSH bg = CreateSolidBrush(RGB(20, 22, 26));
+                    FillRect(mem_dc, &rc, bg);
+                    DeleteObject(bg);
+                    SetBkMode(mem_dc, TRANSPARENT);
+                    SetTextColor(mem_dc, RGB(215, 220, 228));
+                    DrawTextW(mem_dc, wide, -1, &rc,
+                              DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+                    GdiFlush();
+
+                    SDL_Surface *surf = SDL_CreateSurfaceFrom(
+                        w, h, SDL_PIXELFORMAT_XRGB8888, bits, w * 4);
+                    if (surf) {
+                        SDL_Texture *tex =
+                            SDL_CreateTextureFromSurface(screen->renderer, surf);
+                        if (tex) {
+                            SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+                            screen->status_tex = tex;
+                            screen->status_tex_w = w;
+                            screen->status_tex_h = h;
+                        }
+                        SDL_DestroySurface(surf);
+                    }
+                    SelectObject(mem_dc, old_bmp);
+                }
+                if (dib) {
+                    DeleteObject(dib);
+                }
+                SelectObject(mem_dc, old_font);
+            }
+            if (font) {
+                DeleteObject(font);
+            }
+            if (mem_dc) {
+                DeleteDC(mem_dc);
+            }
+            free(wide);
+        }
+    }
+#endif
+
+    if (screen->waiting || !screen->window_shown) {
+        sc_screen_render(screen, false);
+    }
 }
 
 void
