@@ -3,12 +3,13 @@
 #include "win_host.h"
 
 #include <commctrl.h>
-#include <dwmapi.h>
 #include <shellapi.h>
+#include <uxtheme.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "events.h"
+#include "fluent.h"
 #include "util/log.h"
 #include "util/str.h"
 
@@ -23,10 +24,10 @@
 #define SEP_CLASS L"JjScrcpySep"
 #define STATUSBAR_CLASS L"JjScrcpyStatusBar"
 #define CMD_DIALOG_CLASS L"JjScrcpyCmdDialog"
-#define BAR_HEIGHT_DIP 36
-#define STATUSBAR_HEIGHT_DIP 24
+#define BAR_HEIGHT_DIP 52
+#define STATUSBAR_HEIGHT_DIP 32
 #define PANEL_WIDTH_DIP 210
-#define PANEL_HEADER_DIP 28
+#define PANEL_HEADER_DIP 44
 #define SEP_HEIGHT_DIP 12
 
 enum { MENU_VISIBLE = 1, MENU_RECONNECT, MENU_UPDATE, MENU_EXIT, MENU_DEVICE };
@@ -65,9 +66,9 @@ struct cmd_ui_item {
 };
 
 struct sc_win_host {
-    HWND hwnd, bar_hwnd, canvas_hwnd, combo_hwnd, status_hwnd;
+    HWND hwnd, bar_hwnd, canvas_hwnd, combo_hwnd, tooltip_hwnd;
     HWND refresh_hwnd, toggle_hwnd, statusbar_hwnd;
-    HWND panel_hwnd, panel_mid_hwnd, panel_title_hwnd, panel_empty_hwnd;
+    HWND panel_hwnd, panel_mid_hwnd, panel_title_hwnd, panel_empty_hwnd, add_hwnd;
     struct cmd_ui_item *cmd_items;
     size_t cmd_count;
     bool panel_expanded;
@@ -77,10 +78,11 @@ struct sc_win_host {
     int panel_div_bot_y;
     wchar_t statusbar_text[256];
     bool statusbar_error;
-    UINT dpi, activate, shutdown_msg, taskbar;
-    HFONT font;
-    HBRUSH background;
-    bool dark, fullscreen;
+    UINT activate, shutdown_msg, taskbar;
+    struct sc_fluent_theme theme;
+    ULONG_PTR gdiplus;
+    enum sc_fsm_state connection;
+    bool fullscreen;
     bool lock_aspect;
     bool update_available;
     bool update_downloading;
@@ -167,12 +169,12 @@ sc_win_host_set_status_bar(struct sc_win_host *h, const char *text,
     } else {
         h->statusbar_text[0] = L'\0';
     }
-    InvalidateRect(h->statusbar_hwnd, NULL, TRUE);
+    InvalidateRect(h->statusbar_hwnd, NULL, FALSE);
 }
 
 static int
 px(struct sc_win_host *h, int n) {
-    return MulDiv(n, (int) h->dpi, 96);
+    return MulDiv(n, (int) h->theme.dpi, 96);
 }
 
 static int
@@ -194,9 +196,9 @@ monitor_rect(HWND hwnd, bool full) {
 
 static int
 zone_items_height(struct sc_win_host *h, enum sc_cmd_pin pin, size_t *out_n) {
-    int item_h = px(h, 30);
+    int item_h = px(h, 36);
     int sep_h = px(h, SEP_HEIGHT_DIP);
-    int item_gap = px(h, 4);
+    int item_gap = px(h, 6);
     size_t n = 0;
     int total = 0;
     for (size_t i = 0; i < h->cmd_count; ++i) {
@@ -224,16 +226,21 @@ layout_panel_contents(struct sc_win_host *h) {
     GetClientRect(h->panel_hwnd, &rc);
     int pw = rc.right;
     int ph = rc.bottom;
-    int pad = px(h, 8);
+    int pad = px(h, 12);
     int pad_v = px(h, 6);
     int header = px(h, PANEL_HEADER_DIP);
-    int item_h = px(h, 30);
+    int item_h = px(h, 36);
     int sep_h = px(h, SEP_HEIGHT_DIP);
-    int item_gap = px(h, 4);
+    int item_gap = px(h, 6);
     int outer_x = pad + 1;
     int outer_w = MAX(1, pw - pad * 2 - 1);
 
-    MoveWindow(h->panel_title_hwnd, outer_x, 0, outer_w, header - 1, TRUE);
+    int button = px(h, 30);
+    int title_w = outer_w - button;
+    MoveWindow(h->panel_title_hwnd, outer_x, 0, title_w, header, TRUE);
+    ShowWindow(h->add_hwnd, h->cmd_count ? SW_SHOW : SW_HIDE);
+    MoveWindow(h->add_hwnd, outer_x + title_w, (header - button) / 2,
+               button, button, TRUE);
 
     size_t top_n = 0, mid_n = 0, bot_n = 0;
     int top_items_h = zone_items_height(h, SC_CMD_PIN_TOP, &top_n);
@@ -308,8 +315,8 @@ layout_panel_contents(struct sc_win_host *h) {
 
     if (h->cmd_count == 0) {
         ShowWindow(h->panel_empty_hwnd, SW_SHOW);
-        MoveWindow(h->panel_empty_hwnd, pad, pad_v + px(h, 6),
-                   inner_w, px(h, 38), TRUE);
+        MoveWindow(h->panel_empty_hwnd, pad, pad_v - h->panel_scroll_y,
+                   inner_w, item_h, TRUE);
     } else {
         ShowWindow(h->panel_empty_hwnd, SW_HIDE);
         int y = pad_v - h->panel_scroll_y;
@@ -339,17 +346,18 @@ layout(struct sc_win_host *h) {
     int sb_h = active_statusbar_height(h);
     int panel_w = active_panel_width(h);
     if (bar) {
+        int pad = px(h, 12);
         int gap = px(h, 6);
-        int button = px(h, 26);
-        int status = px(h, 80);
-        int combo = MAX(1, w - 5 * gap - status - 2 * button);
+        int button = px(h, 32);
+        int y = (bar - button) / 2;
+        int toggle_x = w - pad - button;
+        int refresh_x = toggle_x - button - px(h, 17);
+        int combo = MAX(1, refresh_x - gap - pad);
         MoveWindow(h->bar_hwnd, 0, 0, w, bar, TRUE);
-        MoveWindow(h->combo_hwnd, gap, px(h, 6), combo, px(h, 260), TRUE);
-        MoveWindow(h->status_hwnd, combo + 2 * gap, 0, status, bar - 1, TRUE);
-        MoveWindow(h->refresh_hwnd, w - 2 * gap - 2 * button, px(h, 5),
-                   button, button, TRUE);
-        MoveWindow(h->toggle_hwnd, w - gap - button, px(h, 5),
-                   button, button, TRUE);
+        MoveWindow(h->combo_hwnd, pad, y, combo, px(h, 300), TRUE);
+        MoveWindow(h->refresh_hwnd, refresh_x, y, button, button, TRUE);
+        MoveWindow(h->toggle_hwnd, toggle_x, y, button, button, TRUE);
+        InvalidateRect(h->bar_hwnd, NULL, FALSE);
     }
     int body_h = MAX(1, rc.bottom - bar - sb_h);
     int canvas_w = MAX(1, w - panel_w);
@@ -365,7 +373,7 @@ layout(struct sc_win_host *h) {
         if (sb_h > 0) {
             ShowWindow(h->statusbar_hwnd, SW_SHOW);
             MoveWindow(h->statusbar_hwnd, 0, bar + body_h, w, sb_h, TRUE);
-            InvalidateRect(h->statusbar_hwnd, NULL, TRUE);
+            InvalidateRect(h->statusbar_hwnd, NULL, FALSE);
         } else {
             ShowWindow(h->statusbar_hwnd, SW_HIDE);
         }
@@ -373,31 +381,19 @@ layout(struct sc_win_host *h) {
 }
 
 static void
+size_combo(HWND combo, UINT dpi) {
+    SendMessageW(combo, CB_SETITEMHEIGHT, 0, MulDiv(34, dpi, 96));
+    SendMessageW(combo, CB_SETITEMHEIGHT, -1, MulDiv(32, dpi, 96) - 6);
+}
+
+static void
 set_dpi(struct sc_win_host *h, UINT dpi) {
-    h->dpi = dpi;
-    HFONT old = h->font;
-    h->font = CreateFontW(-px(h, 13), 0, 0, 0, FW_NORMAL, FALSE, FALSE,
-                          FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                          CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                          DEFAULT_PITCH, L"Segoe UI");
-    HWND controls[] = {
-        h->combo_hwnd, h->status_hwnd, h->refresh_hwnd, h->toggle_hwnd,
-        h->panel_title_hwnd, h->panel_empty_hwnd,
-    };
-    for (size_t i = 0; i < ARRAY_LEN(controls); ++i) {
-        if (controls[i]) {
-            SendMessageW(controls[i], WM_SETFONT, (WPARAM) h->font, TRUE);
-        }
-    }
-    for (size_t i = 0; i < h->cmd_count; ++i) {
-        if (h->cmd_items[i].kind == SC_CMD_KIND_COMMAND
-                && h->cmd_items[i].hwnd) {
-            SendMessageW(h->cmd_items[i].hwnd, WM_SETFONT, (WPARAM) h->font, TRUE);
-        }
-    }
-    if (old) {
-        DeleteObject(old);
-    }
+    struct sc_fluent_theme old = h->theme;
+    sc_fluent_set_dpi(&h->theme, dpi);
+    SendMessageW(h->combo_hwnd, WM_SETFONT, (WPARAM) h->theme.body, FALSE);
+    size_combo(h->combo_hwnd, dpi);
+    SendMessageW(h->panel_title_hwnd, WM_SETFONT, (WPARAM) h->theme.heading, FALSE);
+    sc_fluent_destroy_fonts(&old);
     layout(h);
 }
 
@@ -412,7 +408,8 @@ static void
 toggle_panel(struct sc_win_host *h) {
     bool expand = !h->panel_expanded;
     h->panel_expanded = expand;
-    SetWindowTextW(h->toggle_hwnd, expand ? L"\u00ab" : L"\u00bb");
+    SetWindowTextW(h->toggle_hwnd, expand ? L"Hide commands" : L"Show commands");
+    InvalidateRect(h->toggle_hwnd, NULL, FALSE);
 
     if (!h->fullscreen && !IsZoomed(h->hwnd) && !IsIconic(h->hwnd)) {
         RECT r;
@@ -445,6 +442,209 @@ select_device(struct sc_win_host *h, size_t index) {
     }
 }
 
+static void
+theme_scrollbars(HWND control, const struct sc_fluent_colors *colors) {
+    SetWindowTheme(control, colors->dark ? L"DarkMode_Explorer" : NULL, NULL);
+}
+
+static void
+add_tooltip(struct sc_win_host *h, HWND control, wchar_t *text) {
+    TOOLINFOW info = {
+        .cbSize = sizeof(info), .uFlags = TTF_IDISHWND | TTF_SUBCLASS,
+        .hwnd = h->hwnd, .uId = (UINT_PTR) control, .lpszText = text,
+    };
+    SendMessageW(h->tooltip_hwnd, TTM_ADDTOOLW, 0, (LPARAM) &info);
+}
+
+static bool
+is_hot(HWND hwnd) {
+    TRACKMOUSEEVENT track = {sizeof(track), TME_QUERY, hwnd, 0};
+    return TrackMouseEvent(&track) && (track.dwFlags & TME_LEAVE)
+        && track.hwndTrack == hwnd;
+}
+
+static void
+paint_combo(HWND hwnd, HDC dc, const struct sc_fluent_theme *t) {
+    const struct sc_fluent_colors *c = &t->colors;
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    bool focused = GetFocus() == hwnd;
+    FillRect(dc, &rc, sc_fluent_brush(dc, c->background));
+    sc_fluent_round_rect(dc, rc, MulDiv(5, t->dpi, 96),
+                        is_hot(hwnd) ? c->hover : c->surface,
+                        focused ? c->accent : c->stroke);
+
+    int inset = MulDiv(32, t->dpi, 96);
+    RECT icon = rc;
+    icon.left = rc.right - inset;
+    sc_fluent_text(dc, t->small_icon, c->secondary, icon, L"\ue70d", DT_CENTER);
+    rc.right -= inset;
+    // Only the device selector has no dialog control ID.
+    if (!GetDlgCtrlID(hwnd)) {
+        icon.left = 0;
+        icon.right = inset;
+        sc_fluent_text(dc, t->icon, c->text, icon, L"\ue8ea", DT_CENTER);
+        rc.left = inset;
+    } else {
+        rc.left = MulDiv(10, t->dpi, 96);
+    }
+    wchar_t label[384];
+    GetWindowTextW(hwnd, label, ARRAY_LEN(label));
+    sc_fluent_text(dc, t->body, c->text, rc, label, DT_LEFT);
+}
+
+// Let the native controls retain capture, accessibility, and keyboard handling.
+static LRESULT CALLBACK
+control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
+             DWORD_PTR data) {
+    switch (msg) {
+        case WM_MOUSEMOVE:
+            if (!is_hot(hwnd)) {
+                TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&track);
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            break;
+        case WM_MOUSELEAVE:
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT:
+        case WM_PRINTCLIENT:
+            if (data) {
+                PAINTSTRUCT ps;
+                HDC dc = wp ? (HDC) wp : BeginPaint(hwnd, &ps);
+                paint_combo(hwnd, dc, (void *) data);
+                if (!wp) {
+                    EndPaint(hwnd, &ps);
+                }
+                return 0;
+            }
+            break;
+        case WM_NCDESTROY:
+            RemoveWindowSubclass(hwnd, control_proc, id);
+            break;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static void
+track_control(HWND hwnd, struct sc_fluent_theme *combo_theme) {
+    SetWindowSubclass(hwnd, control_proc, 1, (DWORD_PTR) combo_theme);
+}
+
+static void
+draw_list_item(const struct sc_fluent_theme *t, const DRAWITEMSTRUCT *di) {
+    if (di->itemState & ODS_COMBOBOXEDIT) {
+        // The combo also paints its selection directly outside WM_PAINT.
+        InvalidateRect(di->hwndItem, NULL, FALSE);
+        return;
+    }
+    if (di->itemID == (UINT) -1) {
+        return;
+    }
+    const struct sc_fluent_colors *c = &t->colors;
+    bool combo = di->CtlType == ODT_COMBOBOX;
+    bool selected = di->itemState & ODS_SELECTED;
+    HDC dc = di->hDC;
+    RECT rc = di->rcItem;
+    FillRect(dc, &rc, sc_fluent_brush(dc, c->surface));
+    if (selected) {
+        InflateRect(&rc, -2, -1);
+        sc_fluent_round_rect(dc, rc, MulDiv(4, t->dpi, 96), c->selected, c->selected);
+        RECT mark = rc;
+        InflateRect(&mark, 0, MulDiv(-6, t->dpi, 96));
+        mark.right = mark.left + MulDiv(3, t->dpi, 96);
+        FillRect(dc, &mark, sc_fluent_brush(dc, c->accent));
+    }
+    wchar_t label[384];
+    UINT length_msg = combo ? CB_GETLBTEXTLEN : LB_GETTEXTLEN;
+    UINT text_msg = combo ? CB_GETLBTEXT : LB_GETTEXT;
+    LRESULT n = SendMessageW(di->hwndItem, length_msg, di->itemID, 0);
+    if (n >= 0 && (size_t) n < ARRAY_LEN(label)) {
+        SendMessageW(di->hwndItem, text_msg, di->itemID, (LPARAM) label);
+        rc.left = di->rcItem.left + MulDiv(12, t->dpi, 96);
+        rc.right -= MulDiv(8, t->dpi, 96);
+        COLORREF fg = selected && c->high_contrast ? c->on_accent : c->text;
+        sc_fluent_text(dc, t->body, fg, rc, label, DT_LEFT);
+    }
+}
+
+static void
+draw_button(const struct sc_fluent_theme *t, const DRAWITEMSTRUCT *di,
+            const wchar_t *glyph, bool active, bool primary, bool command) {
+    const struct sc_fluent_colors *c = &t->colors;
+    HDC dc = di->hDC;
+    RECT rc = di->rcItem;
+    bool disabled = di->itemState & ODS_DISABLED;
+    bool down = di->itemState & ODS_SELECTED;
+    bool hot = !disabled && is_hot(di->hwndItem);
+    COLORREF bg = down ? c->pressed : hot ? c->hover : c->surface;
+    COLORREF fg = disabled ? c->disabled : c->text;
+    COLORREF border = c->stroke;
+    if (primary && !disabled) {
+        bg = c->accent;
+        if (!c->high_contrast && (down || hot)) {
+            bg = c->dark ? (down ? RGB(56, 165, 215) : RGB(79, 189, 239))
+                         : (down ? RGB(0, 75, 148) : RGB(0, 92, 172));
+        }
+        fg = c->on_accent;
+        border = bg;
+    } else if (glyph) {
+        if (active) {
+            bg = down ? c->pressed : hot ? c->hover : c->selected;
+            fg = c->high_contrast ? (bg == c->selected ? c->on_accent : c->text)
+                                  : c->accent;
+        } else if (!hot && !down) {
+            bg = c->background;
+        }
+        border = bg;
+    }
+    if ((di->itemState & ODS_FOCUS) && !(di->itemState & ODS_NOFOCUSRECT)) {
+        border = c->text;
+    }
+    FillRect(dc, &rc, sc_fluent_brush(dc, c->background));
+    if (bg != c->background || border != bg) {
+        sc_fluent_round_rect(dc, rc, MulDiv(5, t->dpi, 96), bg, border);
+    }
+    if (down) {
+        OffsetRect(&rc, 0, 1);
+    }
+    if (glyph) {
+        sc_fluent_text(dc, t->icon, fg, rc, glyph, DT_CENTER);
+        return;
+    }
+    wchar_t label[256];
+    GetWindowTextW(di->hwndItem, label, ARRAY_LEN(label));
+    if (command) {
+        RECT icon = rc;
+        icon.right = MulDiv(34, t->dpi, 96);
+        sc_fluent_text(dc, t->small_icon, c->high_contrast ? fg : c->accent,
+                       icon, L"\ue768", DT_CENTER);
+        rc.left = icon.right;
+        rc.right -= MulDiv(10, t->dpi, 96);
+    }
+    sc_fluent_text(dc, t->body, fg, rc, label, command ? DT_LEFT : DT_CENTER);
+}
+
+static LRESULT
+draw_host_control(struct sc_win_host *h, const DRAWITEMSTRUCT *di) {
+    if (di->CtlType == ODT_COMBOBOX) {
+        draw_list_item(&h->theme, di);
+    } else {
+        HWND btn = di->hwndItem;
+        const wchar_t *glyph = btn == h->refresh_hwnd ? L"\ue72c"
+                             : btn == h->toggle_hwnd ? L"\ue8a0"
+                             : btn == h->add_hwnd ? L"\ue710" : NULL;
+        draw_button(&h->theme, di, glyph, btn == h->toggle_hwnd && h->panel_expanded,
+                    false, di->CtlID >= ID_CMD_BASE);
+    }
+    return TRUE;
+}
+
 static LRESULT CALLBACK
 bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     struct sc_win_host *h = (void *) GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -467,10 +667,10 @@ bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 toggle_panel(h);
             }
             return 0;
-        case WM_CTLCOLORSTATIC:
-            SetBkMode((HDC) wp, TRANSPARENT);
-            SetTextColor((HDC) wp, h->dark ? RGB(230,230,230) : RGB(35,35,35));
-            return (LRESULT) h->background;
+        case WM_DRAWITEM:
+            return draw_host_control(h, (void *) lp);
+        case WM_CTLCOLORLISTBOX:
+            return (LRESULT) sc_fluent_brush((HDC) wp, h->theme.colors.surface);
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT: {
@@ -478,9 +678,12 @@ bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDC dc = BeginPaint(hwnd, &ps);
             RECT rc;
             GetClientRect(hwnd, &rc);
-            FillRect(dc, &rc, h->background);
+            FillRect(dc, &rc, sc_fluent_brush(dc, h->theme.colors.background));
+            int x = rc.right - px(h, 52);
+            RECT divider = {x, px(h, 16), x + 1, rc.bottom - px(h, 16)};
+            FillRect(dc, &divider, sc_fluent_brush(dc, h->theme.colors.stroke));
             rc.top = rc.bottom - 1;
-            SetDCBrushColor(dc, h->dark ? RGB(72,72,72) : RGB(208,208,208));
+            SetDCBrushColor(dc, h->theme.colors.stroke);
             FillRect(dc, &rc, GetStockObject(DC_BRUSH));
             EndPaint(hwnd, &ps);
             return 0;
@@ -503,30 +706,26 @@ statusbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDC dc = BeginPaint(hwnd, &ps);
             RECT rc;
             GetClientRect(hwnd, &rc);
-            COLORREF bg, fg;
-            if (h->statusbar_error) {
-                bg = h->dark ? RGB(72, 34, 36) : RGB(253, 232, 232);
-                fg = h->dark ? RGB(255, 185, 185) : RGB(165, 30, 30);
-            } else {
-                bg = h->dark ? RGB(35, 35, 37) : RGB(246, 246, 247);
-                fg = h->dark ? RGB(210, 210, 216) : RGB(55, 55, 60);
-            }
-            SetDCBrushColor(dc, bg);
-            FillRect(dc, &rc, GetStockObject(DC_BRUSH));
-
+            const struct sc_fluent_colors *c = &h->theme.colors;
+            COLORREF bg = h->statusbar_error ? c->error_bg : c->background;
+            FillRect(dc, &rc, sc_fluent_brush(dc, bg));
             RECT div = {0, 0, rc.right, 1};
-            SetDCBrushColor(dc, h->dark ? RGB(72, 72, 72) : RGB(208, 208, 208));
-            FillRect(dc, &div, GetStockObject(DC_BRUSH));
+            FillRect(dc, &div, sc_fluent_brush(dc, c->stroke));
 
-            RECT text_rc = {px(h, 8), 1, MAX(px(h, 8), rc.right - px(h, 8)), rc.bottom};
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, fg);
-            HFONT old_font = h->font ? SelectObject(dc, h->font) : NULL;
-            DrawTextW(dc, h->statusbar_text, -1, &text_rc,
-                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            if (old_font) {
-                SelectObject(dc, old_font);
-            }
+            bool online = h->connection == SC_FSM_STREAMING;
+            bool busy = h->connection == SC_FSM_CONNECTING;
+            const wchar_t *state = online ? L"Connected" : busy ? L"Connecting\u2026"
+                                                               : L"Disconnected";
+            COLORREF dot = online ? c->success : busy ? c->accent : c->disabled;
+            int r = px(h, 4), y = rc.bottom / 2;
+            RECT indicator = {px(h, 13), y - r, px(h, 13) + 2 * r, y + r};
+            sc_fluent_round_rect(dc, indicator, r - 1, dot, dot);
+            rc.left = px(h, 28);
+            rc.right -= px(h, 12);
+            sc_fluent_text(dc, h->theme.caption, c->secondary, rc, state, DT_LEFT);
+            rc.left = px(h, 116);
+            COLORREF fg = h->statusbar_error ? c->error : c->secondary;
+            sc_fluent_text(dc, h->theme.caption, fg, rc, h->statusbar_text, DT_RIGHT);
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -548,11 +747,11 @@ sep_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDC dc = BeginPaint(hwnd, &ps);
             RECT rc;
             GetClientRect(hwnd, &rc);
-            FillRect(dc, &rc, h->background);
+            FillRect(dc, &rc, sc_fluent_brush(dc, h->theme.colors.background));
             int y = rc.bottom / 2;
             int inset = px(h, 2);
             RECT line = {inset, y, MAX(inset, rc.right - inset), y + 1};
-            SetDCBrushColor(dc, h->dark ? RGB(88, 88, 92) : RGB(196, 196, 202));
+            SetDCBrushColor(dc, h->theme.colors.stroke);
             FillRect(dc, &line, GetStockObject(DC_BRUSH));
             EndPaint(hwnd, &ps);
             return 0;
@@ -713,6 +912,10 @@ panel_mid_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_COMMAND:
             if (HIWORD(wp) == BN_CLICKED) {
+                if ((HWND) lp == h->add_hwnd || (HWND) lp == h->panel_empty_hwnd) {
+                    sc_push_event(SC_EVENT_UI_ADD_ADB_CMD);
+                    return 0;
+                }
                 UINT id = LOWORD(wp);
                 if (id >= ID_CMD_BASE && id < ID_CMD_BASE + 1000) {
                     sc_push_event_with_data(SC_EVENT_UI_RUN_ADB_CMD,
@@ -721,6 +924,8 @@ panel_mid_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
             return 0;
+        case WM_DRAWITEM:
+            return draw_host_control(h, (void *) lp);
         case WM_CONTEXTMENU:
             show_panel_context_menu(h, (HWND) wp, lp, SC_CMD_PIN_NONE);
             return 0;
@@ -744,10 +949,6 @@ panel_mid_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             scroll_panel_to(h, h->panel_scroll_y - (delta / WHEEL_DELTA) * px(h, 36));
             return 0;
         }
-        case WM_CTLCOLORSTATIC:
-            SetBkMode((HDC) wp, TRANSPARENT);
-            SetTextColor((HDC) wp, h->dark ? RGB(170, 170, 178) : RGB(95, 95, 102));
-            return (LRESULT) h->background;
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT: {
@@ -755,7 +956,7 @@ panel_mid_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDC dc = BeginPaint(hwnd, &ps);
             RECT rc;
             GetClientRect(hwnd, &rc);
-            FillRect(dc, &rc, h->background);
+            FillRect(dc, &rc, sc_fluent_brush(dc, h->theme.colors.background));
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -772,6 +973,10 @@ panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_COMMAND:
             if (HIWORD(wp) == BN_CLICKED) {
+                if ((HWND) lp == h->add_hwnd || (HWND) lp == h->panel_empty_hwnd) {
+                    sc_push_event(SC_EVENT_UI_ADD_ADB_CMD);
+                    return 0;
+                }
                 UINT id = LOWORD(wp);
                 if (id >= ID_CMD_BASE && id < ID_CMD_BASE + 1000) {
                     sc_push_event_with_data(SC_EVENT_UI_RUN_ADB_CMD,
@@ -780,6 +985,8 @@ panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
             return 0;
+        case WM_DRAWITEM:
+            return draw_host_control(h, (void *) lp);
         case WM_CONTEXTMENU:
             show_panel_context_menu(h, (HWND) wp, lp, SC_CMD_PIN_NONE);
             return 0;
@@ -790,8 +997,8 @@ panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_CTLCOLORSTATIC:
             SetBkMode((HDC) wp, TRANSPARENT);
-            SetTextColor((HDC) wp, h->dark ? RGB(220,220,225) : RGB(45,45,45));
-            return (LRESULT) h->background;
+            SetTextColor((HDC) wp, h->theme.colors.text);
+            return (LRESULT) sc_fluent_brush((HDC) wp, h->theme.colors.background);
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT: {
@@ -799,15 +1006,11 @@ panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDC dc = BeginPaint(hwnd, &ps);
             RECT rc;
             GetClientRect(hwnd, &rc);
-            FillRect(dc, &rc, h->background);
-            SetDCBrushColor(dc, h->dark ? RGB(72,72,72) : RGB(208,208,208));
+            FillRect(dc, &rc, sc_fluent_brush(dc, h->theme.colors.background));
+            SetDCBrushColor(dc, h->theme.colors.stroke);
             // Left divider
             RECT div_left = {0, 0, 1, rc.bottom};
             FillRect(dc, &div_left, GetStockObject(DC_BRUSH));
-            // Header bottom divider
-            int header = px(h, PANEL_HEADER_DIP);
-            RECT div_hdr = {0, header - 1, rc.right, header};
-            FillRect(dc, &div_hdr, GetStockObject(DC_BRUSH));
             // Top pinned divider
             if (h->panel_div_top_y > 0) {
                 RECT div_top = {1, h->panel_div_top_y, rc.right, h->panel_div_top_y + 1};
@@ -968,12 +1171,22 @@ host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return TRUE;
             }
             break;
+        case WM_SETTINGCHANGE:
+        case WM_SYSCOLORCHANGE:
+        case WM_THEMECHANGED:
+            h->theme.colors = sc_fluent_colors();
+            sc_fluent_apply_frame(hwnd, &h->theme.colors);
+            theme_scrollbars(h->panel_mid_hwnd, &h->theme.colors);
+            RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            sc_push_event(SC_EVENT_UI_APPEARANCE_CHANGED);
+            break;
         case WM_EXITSIZEMOVE:
             sc_push_event(SC_EVENT_UI_SETTINGS_CHANGED);
             return 0;
         case WM_DPICHANGED: {
             RECT *r = (void *) lp;
             set_dpi(h, HIWORD(wp));
+            sc_push_event(SC_EVENT_UI_APPEARANCE_CHANGED);
             SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left,
                          r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
             return 0;
@@ -1107,12 +1320,12 @@ sc_win_host_set_commands(struct sc_win_host *h,
                     wchar_t *wname = sc_str_to_wchars(c->name);
                     ctrl = CreateWindowExW(
                         0, WC_BUTTON, wname ? wname : L"Command",
-                        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
+                        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
                         0, 0, 1, 1, parent,
                         (HMENU) (INT_PTR) (ID_CMD_BASE + created), inst, NULL);
                     free(wname);
                     if (ctrl) {
-                        SendMessageW(ctrl, WM_SETFONT, (WPARAM) h->font, TRUE);
+                        track_control(ctrl, NULL);
                     }
                 }
                 if (ctrl) {
@@ -1130,11 +1343,11 @@ sc_win_host_set_commands(struct sc_win_host *h,
 }
 
 struct cmd_dlg_state {
-    struct sc_win_host *host;
     struct sc_custom_adb_cmd_list *cmds;
     HWND list_hwnd, name_hwnd, text_hwnd, pin_hwnd;
-    HWND btn_up, btn_down, btn_save, btn_del, btn_run;
-    HFONT font, mono_font;
+    HWND btn_up, btn_down, btn_add, btn_save, btn_del, btn_run;
+    struct sc_fluent_theme theme;
+    HWND lbl_list, lbl_name, lbl_pin, lbl_cmd, hint;
     bool modified;
     bool done;
     int run_index;
@@ -1198,6 +1411,7 @@ dlg_sync_buttons(struct cmd_dlg_state *st) {
     EnableWindow(st->btn_down,
                  has_sel && (size_t) sel + 1 < st->cmds->count);
     EnableWindow(st->btn_save, is_cmd);
+    InvalidateRect(st->btn_add, NULL, FALSE);
     EnableWindow(st->btn_del, has_sel);
     EnableWindow(st->btn_run, is_cmd);
     EnableWindow(st->name_hwnd, !has_sel || is_cmd);
@@ -1289,16 +1503,151 @@ dlg_validate_inputs(HWND dlg, const char *name, const char *cmd) {
     return true;
 }
 
+static void
+dlg_layout(HWND dlg, struct cmd_dlg_state *st, UINT dpi) {
+    struct sc_fluent_theme old = st->theme;
+    sc_fluent_set_dpi(&st->theme, dpi);
+    for (HWND child = GetWindow(dlg, GW_CHILD); child;
+            child = GetWindow(child, GW_HWNDNEXT)) {
+        HFONT font = child == st->text_hwnd ? st->theme.mono
+                   : child == st->lbl_list ? st->theme.heading
+                   : child == st->hint ? st->theme.caption : st->theme.body;
+        SendMessageW(child, WM_SETFONT, (WPARAM) font, FALSE);
+    }
+    sc_fluent_destroy_fonts(&old);
+    size_combo(st->pin_hwnd, dpi);
+    SendMessageW(st->list_hwnd, LB_SETITEMHEIGHT, 0, MulDiv(32, dpi, 96));
+
+    RECT cr;
+    GetClientRect(dlg, &cr);
+    bool compact = cr.bottom < MulDiv(420, dpi, 96);
+    int pad = MulDiv(compact ? 10 : 20, dpi, 96);
+    int gap = MulDiv(compact ? 6 : 8, dpi, 96);
+    int btn = MulDiv(32, dpi, 96);
+    int label = MulDiv(24, dpi, 96);
+    int right = cr.right - pad;
+    int side = MulDiv(112, dpi, 96);
+    int list_w = right - side - gap - pad;
+    int list_y = pad + label + gap;
+    int list_h = btn * (cr.bottom < MulDiv(480, dpi, 96) ? 3 : 4);
+    MoveWindow(st->lbl_list, pad, pad, list_w, label, TRUE);
+    MoveWindow(st->list_hwnd, pad, list_y, list_w, list_h, TRUE);
+    HWND tools[] = {st->btn_up, st->btn_down, GetDlgItem(dlg, IDC_CMD_BTN_SEP)};
+    for (int i = 0; i < 3; ++i) {
+        int tool_h = list_h == 3 * btn ? btn - gap / 2 : btn;
+        MoveWindow(tools[i], right - side, list_y + i * (list_h - tool_h) / 2,
+                   side, tool_h, TRUE);
+    }
+    int y = list_y + list_h + pad;
+    int pin_w = MulDiv(156, dpi, 96);
+    int name_w = right - pin_w - 2 * gap - pad;
+    MoveWindow(st->lbl_name, pad, y, name_w, label, TRUE);
+    MoveWindow(st->lbl_pin, right - pin_w, y, pin_w, label, TRUE);
+    y += label + gap / 2;
+    int edit_pad = MulDiv(6, dpi, 96);
+    MoveWindow(st->name_hwnd, pad, y + edit_pad, name_w, btn - edit_pad * 2, TRUE);
+    MoveWindow(st->pin_hwnd, right - pin_w, y, pin_w, btn * 5, TRUE);
+    y += btn + gap * 2;
+    MoveWindow(st->lbl_cmd, pad, y, right - pad, label, TRUE);
+    y += label + gap;
+    int btn_y = cr.bottom - pad - btn;
+    ShowWindow(st->hint, compact ? SW_HIDE : SW_SHOW);
+    int hint_y = compact ? btn_y - gap : btn_y - label - gap * 2;
+    MoveWindow(st->text_hwnd, pad, y, right - pad, MAX(1, hint_y - gap - y), TRUE);
+    MoveWindow(st->hint, pad, hint_y, right - pad, label, TRUE);
+    int bw = MIN(MulDiv(86, dpi, 96), (right - pad - 4 * gap) / 5);
+    HWND actions[] = {st->btn_add, st->btn_save,
+                      st->btn_del, st->btn_run};
+    for (int i = 0; i < 4; ++i) {
+        MoveWindow(actions[i], pad + i * (bw + gap), btn_y, bw, btn, TRUE);
+    }
+    MoveWindow(GetDlgItem(dlg, IDC_CMD_BTN_CLOSE), right - bw, btn_y, bw, btn, TRUE);
+    RedrawWindow(dlg, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+static void
+dlg_paint(HWND hwnd, struct cmd_dlg_state *st) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    const struct sc_fluent_colors *c = &st->theme.colors;
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    FillRect(dc, &rc, sc_fluent_brush(dc, c->background));
+    HWND fields[] = {st->list_hwnd, st->name_hwnd, st->text_hwnd};
+    int r = MulDiv(5, st->theme.dpi, 96);
+    for (size_t i = 0; i < ARRAY_LEN(fields); ++i) {
+        HWND field = fields[i];
+        GetWindowRect(field, &rc);
+        MapWindowPoints(NULL, hwnd, (POINT *) &rc, 2);
+        InflateRect(&rc, r, field == st->name_hwnd ? MulDiv(6, st->theme.dpi, 96) : r);
+        sc_fluent_round_rect(dc, rc, r, c->surface,
+                            field == GetFocus() ? c->accent : c->stroke);
+    }
+    EndPaint(hwnd, &ps);
+}
+
 static LRESULT CALLBACK
 cmd_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     struct cmd_dlg_state *st = (void *) GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (!st) {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
+    const struct sc_fluent_colors *c = &st->theme.colors;
     switch (msg) {
+        case WM_SETTINGCHANGE:
+        case WM_SYSCOLORCHANGE:
+        case WM_THEMECHANGED:
+            st->theme.colors = sc_fluent_colors();
+            sc_fluent_apply_frame(hwnd, c);
+            theme_scrollbars(st->text_hwnd, c);
+            theme_scrollbars(st->list_hwnd, c);
+            RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            break;
+        case WM_DPICHANGED: {
+            RECT *r = (RECT *) lp;
+            SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left,
+                         r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            dlg_layout(hwnd, st, HIWORD(wp));
+            return 0;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT:
+            dlg_paint(hwnd, st);
+            return 0;
+        case WM_CTLCOLORSTATIC:
+            if ((HWND) lp != st->name_hwnd && (HWND) lp != st->text_hwnd) {
+                SetBkColor((HDC) wp, c->background);
+                SetTextColor((HDC) wp, (HWND) lp == st->hint ? c->secondary : c->text);
+                return (LRESULT) sc_fluent_brush((HDC) wp, c->background);
+            }
+            // Disabled edits use WM_CTLCOLORSTATIC.
+            // fall through
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX:
+            SetBkColor((HDC) wp, c->surface);
+            SetTextColor((HDC) wp, c->text);
+            return (LRESULT) sc_fluent_brush((HDC) wp, c->surface);
+        case WM_DRAWITEM: {
+            DRAWITEMSTRUCT *di = (void *) lp;
+            if (di->CtlType == ODT_BUTTON) {
+                bool primary = di->hwndItem == st->btn_save
+                            || (di->CtlID == IDC_CMD_BTN_ADD
+                                && !IsWindowEnabled(st->btn_save));
+                draw_button(&st->theme, di, NULL, false, primary, false);
+            } else {
+                draw_list_item(&st->theme, di);
+            }
+            return TRUE;
+        }
         case WM_COMMAND: {
             UINT id = LOWORD(wp);
             UINT code = HIWORD(wp);
+            if (code == EN_SETFOCUS || code == EN_KILLFOCUS
+                    || (id == IDC_CMD_LIST && (code == LBN_SETFOCUS
+                                             || code == LBN_KILLFOCUS))) {
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
             if (id == IDC_CMD_LIST && code == LBN_SELCHANGE) {
                 LRESULT sel = SendMessageW(st->list_hwnd, LB_GETCURSEL, 0, 0);
                 if (sel != LB_ERR && (size_t) sel < st->cmds->count) {
@@ -1427,16 +1776,6 @@ cmd_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CLOSE:
             st->done = true;
             return 0;
-        case WM_DESTROY:
-            if (st->font) {
-                DeleteObject(st->font);
-                st->font = NULL;
-            }
-            if (st->mono_font) {
-                DeleteObject(st->mono_font);
-                st->mono_font = NULL;
-            }
-            return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -1459,151 +1798,103 @@ sc_win_host_manage_commands_dialog(struct sc_win_host *h,
         .lpfnWndProc = cmd_dlg_proc,
         .hInstance = inst,
         .hCursor = LoadCursorW(NULL, IDC_ARROW),
-        .hbrBackground = (HBRUSH) (COLOR_BTNFACE + 1),
         .lpszClassName = CMD_DIALOG_CLASS,
     };
     RegisterClassExW(&wc);
 
-    int dw = px(h, 560);
-    int dh = px(h, 480);
+    RECT work = monitor_rect(h->hwnd, false);
+    int dw = MIN(px(h, 572), work.right - work.left);
+    int dh = MIN(px(h, 550), work.bottom - work.top);
     RECT owner_rc;
     GetWindowRect(h->hwnd, &owner_rc);
     int x = owner_rc.left + ((owner_rc.right - owner_rc.left) - dw) / 2;
     int y = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - dh) / 2;
-    RECT work = monitor_rect(h->hwnd, false);
     x = CLAMP(x, work.left, MAX(work.left, work.right - dw));
     y = CLAMP(y, work.top, MAX(work.top, work.bottom - dh));
 
     HWND dlg = CreateWindowExW(
         WS_EX_DLGMODALFRAME, CMD_DIALOG_CLASS, L"Manage Shell Commands",
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
         x, y, dw, dh, h->hwnd, NULL, inst, NULL);
     if (!dlg) {
         return false;
     }
 
     struct cmd_dlg_state st = {
-        .host = h,
         .cmds = cmds,
         .run_index = -1,
     };
     SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR) &st);
 
-    st.font = CreateFontW(-px(h, 13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                          DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                          CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                          DEFAULT_PITCH, L"Segoe UI");
-    st.mono_font = CreateFontW(-px(h, 13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                               CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                               FIXED_PITCH | FF_MODERN, L"Consolas");
-    RECT cr;
-    GetClientRect(dlg, &cr);
-    int pad = px(h, 12);
-    int gap = px(h, 8);
-    int cw = cr.right - pad * 2;
-    int side_w = px(h, 74);
-    int list_w = MAX(100, cw - side_w - gap);
-    int list_h = px(h, 118);
+    st.theme.colors = h->theme.colors;
+    sc_fluent_apply_frame(dlg, &st.theme.colors);
     DWORD child = WS_CHILD | WS_VISIBLE;
+    DWORD input = child | WS_TABSTOP;
+    st.lbl_list = CreateWindowExW(0, WC_STATIC, L"Saved commands", child,
+        0, 0, 1, 1, dlg, NULL, inst, NULL);
+    st.list_hwnd = CreateWindowExW(0, WC_LISTBOX, NULL,
+        input | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_HASSTRINGS
+              | LBS_OWNERDRAWFIXED | WS_VSCROLL,
+        0, 0, 1, 1, dlg, (HMENU) (INT_PTR) IDC_CMD_LIST, inst, NULL);
 
-    HWND lbl_list = CreateWindowExW(0, WC_STATIC, L"Saved items:",
-        child, pad, pad, list_w, px(h, 18), dlg, NULL, inst, NULL);
-    int list_y = pad + px(h, 20);
-    st.list_hwnd = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTBOX, NULL,
-        child | LBS_NOTIFY | WS_VSCROLL | WS_TABSTOP,
-        pad, list_y, list_w, list_h,
-        dlg, (HMENU) (INT_PTR) IDC_CMD_LIST, inst, NULL);
-
-    int side_x = pad + list_w + gap;
-    st.btn_up = CreateWindowExW(0, WC_BUTTON, L"Up",
-        child | BS_PUSHBUTTON | WS_TABSTOP,
-        side_x, list_y, side_w, px(h, 26),
-        dlg, (HMENU) (INT_PTR) IDC_CMD_BTN_UP, inst, NULL);
-    st.btn_down = CreateWindowExW(0, WC_BUTTON, L"Down",
-        child | BS_PUSHBUTTON | WS_TABSTOP,
-        side_x, list_y + px(h, 32), side_w, px(h, 26),
-        dlg, (HMENU) (INT_PTR) IDC_CMD_BTN_DOWN, inst, NULL);
-    HWND btn_sep = CreateWindowExW(0, WC_BUTTON, L"+ Sep",
-        child | BS_PUSHBUTTON | WS_TABSTOP,
-        side_x, list_y + px(h, 64), side_w, px(h, 26),
-        dlg, (HMENU) (INT_PTR) IDC_CMD_BTN_SEP, inst, NULL);
-
-    int y_name = list_y + list_h + px(h, 10);
-    int pin_w = px(h, 132);
-    int name_w = MAX(100, cw - pin_w - gap);
-    HWND lbl_name = CreateWindowExW(0, WC_STATIC, L"Name:",
-        child, pad, y_name, name_w, px(h, 18), dlg, NULL, inst, NULL);
-    HWND lbl_pin = CreateWindowExW(0, WC_STATIC, L"Position:",
-        child, pad + name_w + gap, y_name, pin_w, px(h, 18), dlg, NULL, inst, NULL);
-    st.name_hwnd = CreateWindowExW(WS_EX_CLIENTEDGE, WC_EDIT, NULL,
-        child | ES_AUTOHSCROLL | WS_TABSTOP,
-        pad, y_name + px(h, 20), name_w, px(h, 24),
-        dlg, (HMENU) (INT_PTR) IDC_CMD_NAME, inst, NULL);
+    st.lbl_name = CreateWindowExW(0, WC_STATIC, L"Name", child,
+        0, 0, 1, 1, dlg, NULL, inst, NULL);
+    st.lbl_pin = CreateWindowExW(0, WC_STATIC, L"Position", child,
+        0, 0, 1, 1, dlg, NULL, inst, NULL);
+    st.name_hwnd = CreateWindowExW(0, WC_EDIT, NULL, input | ES_AUTOHSCROLL,
+        0, 0, 1, 1, dlg, (HMENU) (INT_PTR) IDC_CMD_NAME, inst, NULL);
     st.pin_hwnd = CreateWindowExW(0, WC_COMBOBOX, NULL,
-        child | CBS_DROPDOWNLIST | WS_TABSTOP,
-        pad + name_w + gap, y_name + px(h, 20), pin_w, px(h, 120),
-        dlg, (HMENU) (INT_PTR) IDC_CMD_PIN, inst, NULL);
+        input | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
+        0, 0, 1, 1, dlg, (HMENU) (INT_PTR) IDC_CMD_PIN, inst, NULL);
+    track_control(st.pin_hwnd, &st.theme);
     SendMessageW(st.pin_hwnd, CB_ADDSTRING, 0, (LPARAM) L"Scrollable");
-    SendMessageW(st.pin_hwnd, CB_ADDSTRING, 0, (LPARAM) L"Pin to Top");
-    SendMessageW(st.pin_hwnd, CB_ADDSTRING, 0, (LPARAM) L"Pin to Bottom");
-    SendMessageW(st.pin_hwnd, CB_SETCURSEL, 0, 0);
+    SendMessageW(st.pin_hwnd, CB_ADDSTRING, 0, (LPARAM) L"Pin to top");
+    SendMessageW(st.pin_hwnd, CB_ADDSTRING, 0, (LPARAM) L"Pin to bottom");
 
-    int y_cmd = y_name + px(h, 52);
-    int btn_y = cr.bottom - pad - px(h, 28);
-    int cmd_h = MAX(px(h, 90), btn_y - (y_cmd + px(h, 20)) - px(h, 12));
-    HWND lbl_cmd = CreateWindowExW(
-        0, WC_STATIC,
-        L"Shell command (multi-line; bundled adb is on PATH, %ANDROID_SERIAL% = active device):",
-        child, pad, y_cmd, cw, px(h, 18), dlg, NULL, inst, NULL);
-    st.text_hwnd = CreateWindowExW(WS_EX_CLIENTEDGE, WC_EDIT, NULL,
-        child | ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL
-              | ES_WANTRETURN | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP,
-        pad, y_cmd + px(h, 20), cw, cmd_h,
-        dlg, (HMENU) (INT_PTR) IDC_CMD_TEXT, inst, NULL);
+    st.lbl_cmd = CreateWindowExW(0, WC_STATIC, L"Shell command", child,
+        0, 0, 1, 1, dlg, NULL, inst, NULL);
+    st.text_hwnd = CreateWindowExW(0, WC_EDIT, NULL,
+        input | ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL
+              | ES_WANTRETURN | WS_VSCROLL | WS_HSCROLL,
+        0, 0, 1, 1, dlg, (HMENU) (INT_PTR) IDC_CMD_TEXT, inst, NULL);
+    st.hint = CreateWindowExW(0, WC_STATIC,
+        L"Use adb directly. %ANDROID_SERIAL% refers to the active device.",
+        child, 0, 0, 1, 1, dlg, NULL, inst, NULL);
 
-    int bw = px(h, 76);
-    HWND btn_add = CreateWindowExW(0, WC_BUTTON, L"Add",
-        child | BS_PUSHBUTTON | WS_TABSTOP,
-        pad, btn_y, bw, px(h, 28),
-        dlg, (HMENU) (INT_PTR) IDC_CMD_BTN_ADD, inst, NULL);
-    st.btn_save = CreateWindowExW(0, WC_BUTTON, L"Save",
-        child | BS_PUSHBUTTON | WS_TABSTOP,
-        pad + (bw + gap), btn_y, bw, px(h, 28),
-        dlg, (HMENU) (INT_PTR) IDC_CMD_BTN_SAVE, inst, NULL);
-    st.btn_del = CreateWindowExW(0, WC_BUTTON, L"Delete",
-        child | BS_PUSHBUTTON | WS_TABSTOP,
-        pad + (bw + gap) * 2, btn_y, bw, px(h, 28),
-        dlg, (HMENU) (INT_PTR) IDC_CMD_BTN_DELETE, inst, NULL);
-    st.btn_run = CreateWindowExW(0, WC_BUTTON, L"Run",
-        child | BS_PUSHBUTTON | WS_TABSTOP,
-        pad + (bw + gap) * 3, btn_y, bw, px(h, 28),
-        dlg, (HMENU) (INT_PTR) IDC_CMD_BTN_RUN, inst, NULL);
-    HWND btn_close = CreateWindowExW(0, WC_BUTTON, L"Close",
-        child | BS_PUSHBUTTON | WS_TABSTOP,
-        cr.right - pad - bw, btn_y, bw, px(h, 28),
-        dlg, (HMENU) (INT_PTR) IDC_CMD_BTN_CLOSE, inst, NULL);
-
-    HWND ui_all[] = {
-        lbl_list, st.list_hwnd, st.btn_up, st.btn_down, btn_sep,
-        lbl_name, lbl_pin, st.name_hwnd, st.pin_hwnd, lbl_cmd,
-        btn_add, st.btn_save, st.btn_del, st.btn_run, btn_close,
+    const struct {
+        int id;
+        const wchar_t *text;
+    } buttons[] = {
+        {IDC_CMD_BTN_UP, L"Move up"}, {IDC_CMD_BTN_DOWN, L"Move down"},
+        {IDC_CMD_BTN_SEP, L"Add separator"}, {IDC_CMD_BTN_ADD, L"Add"},
+        {IDC_CMD_BTN_SAVE, L"Save"}, {IDC_CMD_BTN_DELETE, L"Delete"},
+        {IDC_CMD_BTN_RUN, L"Run"}, {IDC_CMD_BTN_CLOSE, L"Close"},
     };
-    for (size_t i = 0; i < ARRAY_LEN(ui_all); ++i) {
-        SendMessageW(ui_all[i], WM_SETFONT, (WPARAM) st.font, TRUE);
+    for (size_t i = 0; i < ARRAY_LEN(buttons); ++i) {
+        HWND btn = CreateWindowExW(0, WC_BUTTON, buttons[i].text, input | BS_OWNERDRAW,
+            0, 0, 1, 1, dlg, (HMENU) (INT_PTR) buttons[i].id, inst, NULL);
+        track_control(btn, NULL);
     }
-    SendMessageW(st.text_hwnd, WM_SETFONT,
-                 (WPARAM) (st.mono_font ? st.mono_font : st.font), TRUE);
+    st.btn_up = GetDlgItem(dlg, IDC_CMD_BTN_UP);
+    st.btn_down = GetDlgItem(dlg, IDC_CMD_BTN_DOWN);
+    st.btn_add = GetDlgItem(dlg, IDC_CMD_BTN_ADD);
+    st.btn_save = GetDlgItem(dlg, IDC_CMD_BTN_SAVE);
+    st.btn_del = GetDlgItem(dlg, IDC_CMD_BTN_DELETE);
+    st.btn_run = GetDlgItem(dlg, IDC_CMD_BTN_RUN);
+    theme_scrollbars(st.text_hwnd, &st.theme.colors);
+    theme_scrollbars(st.list_hwnd, &st.theme.colors);
+    dlg_layout(dlg, &st, sc_fluent_dpi(dlg));
 
     int init_sel = (initial_select_index >= 0
                     && (size_t) initial_select_index < cmds->count)
                  ? initial_select_index : -1;
     dlg_reload_list(&st, init_sel);
+    EnableWindow(h->hwnd, FALSE);
+    ShowWindow(dlg, SW_SHOW);
     if (init_sel < 0 || cmds->items[init_sel].kind == SC_CMD_KIND_COMMAND) {
         SetFocus(st.name_hwnd);
     }
 
-    EnableWindow(h->hwnd, FALSE);
     MSG msg;
     while (!st.done && GetMessageW(&msg, NULL, 0, 0) > 0) {
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
@@ -1622,6 +1913,7 @@ sc_win_host_manage_commands_dialog(struct sc_win_host *h,
     EnableWindow(h->hwnd, TRUE);
     SetForegroundWindow(h->hwnd);
     DestroyWindow(dlg);
+    sc_fluent_destroy_fonts(&st.theme);
     focus_canvas(h);
 
     if (out_run_index) {
@@ -1720,7 +2012,7 @@ sc_win_host_update(struct sc_win_host *h, const struct sc_adb_device_list *list,
                  sc_adb_state_online(d->state) ? NULL : d->state, d->is_tcpip);
     }
     if (!h->count) {
-        SendMessageW(h->combo_hwnd, CB_ADDSTRING, 0, (LPARAM) L"(No ADB devices)");
+        SendMessageW(h->combo_hwnd, CB_ADDSTRING, 0, (LPARAM) L"No devices");
     }
     size_t sel = 0;
     while (sel < h->count && strcmp(h->target, h->serials[sel])) {
@@ -1732,8 +2024,8 @@ sc_win_host_update(struct sc_win_host *h, const struct sc_adb_device_list *list,
 
     bool connected = fsm->state == SC_FSM_STREAMING;
     bool connecting = fsm->state == SC_FSM_CONNECTING;
-    SetWindowTextW(h->status_hwnd, connected ? L"Connected"
-                                  : connecting ? L"Connecting..." : L"Waiting...");
+    h->connection = fsm->state;
+    InvalidateRect(h->statusbar_hwnd, NULL, FALSE);
     const char *name = connected && *h->model ? h->model : h->target;
     wchar_t *wide = sc_str_to_wchars(name);
     if ((connected || connecting) && wide) {
@@ -1803,20 +2095,12 @@ sc_win_host_create(const struct scrcpy_options *options,
     if (!h->hwnd || !h->activate || !h->shutdown_msg || !h->taskbar) {
         goto fail;
     }
-    DWORD light = 1, size = sizeof(light);
-    RegGetValueW(HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-        L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size);
-    h->dark = !light;
-    if (h->dark) {
-        BOOL dark = TRUE;
-        DwmSetWindowAttribute(h->hwnd, 20, &dark, sizeof(dark));
+    if (!sc_fluent_init(&h->gdiplus)) {
+        goto fail;
     }
-    h->background = CreateSolidBrush(h->dark ? RGB(35,35,37) : RGB(246,246,247));
-    typedef UINT (WINAPI *dpi_fn)(HWND);
-    dpi_fn get_dpi = (dpi_fn) (void *) GetProcAddress(
-        GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
-    h->dpi = get_dpi ? get_dpi(h->hwnd) : 96;
+    h->theme.colors = sc_fluent_colors();
+    sc_fluent_apply_frame(h->hwnd, &h->theme.colors);
+    h->theme.dpi = sc_fluent_dpi(h->hwnd);
     RECT work = monitor_rect(h->hwnd, false);
     int max_w = MAX(1, work.right - work.left);
     int max_h = MAX(1, work.bottom - work.top);
@@ -1852,27 +2136,24 @@ sc_win_host_create(const struct scrcpy_options *options,
     h->statusbar_hwnd = CreateWindowExW(0, STATUSBAR_CLASS, NULL, pane,
                                         0, 0, 1, 1, h->hwnd, NULL, instance, NULL);
     h->combo_hwnd = CreateWindowExW(0, WC_COMBOBOX, NULL,
-        child | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+        child | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
         0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
-    h->status_hwnd = CreateWindowExW(0, WC_STATIC, L"Waiting...",
-        child | SS_CENTER | SS_CENTERIMAGE, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
-    h->refresh_hwnd = CreateWindowExW(0, WC_BUTTON, L"\u21bb",
-        child | BS_PUSHBUTTON, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
+    h->refresh_hwnd = CreateWindowExW(0, WC_BUTTON, L"Reconnect",
+        child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
     h->toggle_hwnd = CreateWindowExW(0, WC_BUTTON,
-        h->panel_expanded ? L"\u00ab" : L"\u00bb",
-        child | BS_PUSHBUTTON, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
-
+        h->panel_expanded ? L"Hide commands" : L"Show commands",
+        child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
+    h->add_hwnd = CreateWindowExW(0, WC_BUTTON, L"Add command",
+        child | BS_OWNERDRAW, 0, 0, 1, 1, h->panel_hwnd, NULL, instance, NULL);
     h->panel_title_hwnd = CreateWindowExW(0, WC_STATIC, L"Commands",
         child | SS_LEFT | SS_CENTERIMAGE | SS_NOTIFY,
         0, 0, 1, 1, h->panel_hwnd, NULL, instance, NULL);
-    h->panel_empty_hwnd = CreateWindowExW(0, WC_STATIC,
-        L"Right-click to add commands",
-        child | SS_CENTER | SS_NOTIFY,
-        0, 0, 1, 1, h->panel_mid_hwnd, NULL, instance, NULL);
+    h->panel_empty_hwnd = CreateWindowExW(0, WC_BUTTON, L"Add command",
+        child | BS_OWNERDRAW, 0, 0, 1, 1, h->panel_mid_hwnd, NULL, instance, NULL);
 
     if (!h->bar_hwnd || !h->canvas_hwnd || !h->panel_hwnd
             || !h->panel_mid_hwnd || !h->statusbar_hwnd
-            || !h->combo_hwnd || !h->status_hwnd
+            || !h->combo_hwnd || !h->add_hwnd
             || !h->refresh_hwnd || !h->toggle_hwnd
             || !h->panel_title_hwnd || !h->panel_empty_hwnd) {
         goto fail;
@@ -1882,7 +2163,19 @@ sc_win_host_create(const struct scrcpy_options *options,
     SetWindowLongPtrW(h->panel_hwnd, GWLP_USERDATA, (LONG_PTR) h);
     SetWindowLongPtrW(h->panel_mid_hwnd, GWLP_USERDATA, (LONG_PTR) h);
     SetWindowLongPtrW(h->statusbar_hwnd, GWLP_USERDATA, (LONG_PTR) h);
-    set_dpi(h, h->dpi);
+    theme_scrollbars(h->panel_mid_hwnd, &h->theme.colors);
+    track_control(h->combo_hwnd, &h->theme);
+    track_control(h->refresh_hwnd, NULL);
+    track_control(h->toggle_hwnd, NULL);
+    track_control(h->add_hwnd, NULL);
+    track_control(h->panel_empty_hwnd, NULL);
+    set_dpi(h, h->theme.dpi);
+    h->tooltip_hwnd = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASS, NULL,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
+        CW_USEDEFAULT, CW_USEDEFAULT, h->hwnd, NULL, instance, NULL);
+    add_tooltip(h, h->refresh_hwnd, L"Refresh and reconnect");
+    add_tooltip(h, h->toggle_hwnd, L"Toggle command panel");
+    add_tooltip(h, h->add_hwnd, L"Add command");
     h->tray = (NOTIFYICONDATAW) {
         .cbSize = sizeof(h->tray), .hWnd = h->hwnd, .uID = 1,
         .uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
@@ -1908,8 +2201,8 @@ sc_win_host_destroy(struct sc_win_host *h) {
     if (h->hwnd) {
         DestroyWindow(h->hwnd);
     }
-    DeleteObject(h->font);
-    DeleteObject(h->background);
+    sc_fluent_destroy_fonts(&h->theme);
+    sc_fluent_shutdown(h->gdiplus);
     free(h->serials);
     free(h);
 }

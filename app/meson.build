@@ -90,6 +90,7 @@ if host_machine.system() == 'windows'
         'src/session_retirement.c',
         'src/app_tray.c',
         'src/sys/win/win_host.c',
+        'src/sys/win/fluent.c',
         'src/sys/win/updater.c',
         'src/sys/win/adb_commands.c',
         'src/sys/win/ui_settings.c',
@@ -185,7 +186,7 @@ endif
 
 if host_machine.system() == 'windows'
     dependencies += cc.find_library('mingw32')
-    foreach lib : ['ws2_32', 'user32', 'gdi32', 'shell32', 'comctl32', 'dwmapi', 'psapi', 'advapi32', 'winhttp', 'bcrypt']
+    foreach lib : ['ws2_32', 'user32', 'gdi32', 'gdiplus', 'shell32', 'comctl32', 'uxtheme', 'dwmapi', 'psapi', 'advapi32', 'winhttp', 'bcrypt']
         dependencies += cc.find_library(lib)
     endforeach
 endif
@@ -390,6 +391,15 @@ if get_option('tests') or get_option('buildtype') == 'debug'
             'tests/test_vector.c',
         ]],
     ]
+
+    if host_machine.system() == 'windows'
+        tests += [
+            ['test_fluent', [
+                'tests/test_fluent.c',
+                'src/sys/win/fluent.c',
+            ]],
+        ]
+    endif
 
     foreach t : tests
         sources = t[1] + ['src/compat.c']

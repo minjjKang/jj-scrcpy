@@ -188,6 +188,9 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
         case SC_EVENT_ADB_DEVICES_UPDATED:
             update_devices(app, event->user.data1);
             break;
+        case SC_EVENT_UI_APPEARANCE_CHANGED:
+            sc_screen_set_waiting_view(&app->screen, f->state == SC_FSM_CONNECTING);
+            return false;
         case SC_EVENT_UI_SELECT_DEVICE: {
             char *serial = event->user.data1;
             if (sc_reconnect_fsm_select_device(f, serial, &app->devices)) {
@@ -466,7 +469,6 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
                         SDL_QuitSubSystem(SDL_INIT_AUDIO);
                     }
                 sc_screen_enter_waiting(&app->screen);
-                sc_screen_set_status_text(&app->screen, "Disconnected");
                 SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T) -1,
                                          (SIZE_T) -1);
                 sc_reconnect_fsm_session_retired(f, gen);
@@ -533,7 +535,7 @@ run_loop(struct sc_tray_app *app, int smoke_ms) {
         struct sc_fsm_action a = sc_reconnect_fsm_poll(f, now);
         switch (a.type) {
             case SC_FSM_ACTION_START:
-                sc_screen_set_status_text(&app->screen, "Connecting...");
+                sc_screen_set_waiting_view(&app->screen, true);
                 app->session = sc_session_create(a.generation, app->opts, a.serial);
                 if (!app->session || !sc_session_start_server(app->session)) {
                     sc_reconnect_fsm_session_failed(f, a.generation, now);
@@ -544,7 +546,7 @@ run_loop(struct sc_tray_app *app, int smoke_ms) {
                 if (app->session) {
                     sc_session_request_stop(app->session);
                     sc_screen_detach(&app->screen);
-                    sc_screen_set_status_text(&app->screen, "Disconnected");
+                    sc_screen_set_waiting_view(&app->screen, false);
                     if (app->opts->gamepad_input_mode != SC_GAMEPAD_INPUT_MODE_DISABLED
                             && SDL_WasInit(SDL_INIT_GAMEPAD)) {
                         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
@@ -553,7 +555,7 @@ run_loop(struct sc_tray_app *app, int smoke_ms) {
                                                  a.generation);
                     app->session = NULL;
                 } else {
-                    sc_screen_set_status_text(&app->screen, "Disconnected");
+                    sc_screen_set_waiting_view(&app->screen, false);
                     sc_reconnect_fsm_session_retired(f, a.generation);
                 }
                 dirty = true;
@@ -667,7 +669,7 @@ scrcpy_tray_run(const struct scrcpy_options *options,
         goto destroy_host;
     }
     sc_win_host_set_status_bar(app.host, "Ready", false);
-    sc_screen_set_status_text(&app.screen, "Disconnected");
+    sc_screen_set_waiting_view(&app.screen, false);
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T) -1, (SIZE_T) -1);
     sc_adb_cmds_load(&app.adb_cmds);
     sync_command_panel(&app);

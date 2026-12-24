@@ -7,6 +7,7 @@
 #ifdef _WIN32
 # include <winsock2.h>
 # include <windows.h>
+# include "sys/win/fluent.h"
 #endif
 
 #include "events.h"
@@ -14,7 +15,6 @@
 #include "options.h"
 #include "util/log.h"
 #include "util/sdl.h"
-#include "util/str.h"
 
 #define DISPLAY_MARGINS 96
 
@@ -296,38 +296,19 @@ clear_status_texture(struct sc_screen *screen) {
         SDL_DestroyTexture(screen->status_tex);
         screen->status_tex = NULL;
     }
-    screen->status_tex_w = 0;
-    screen->status_tex_h = 0;
 }
 
 static void
 sc_screen_render(struct sc_screen *screen, bool update_content_rect) {
     if (screen->waiting || !screen->window_shown) {
-        SDL_SetRenderDrawColor(screen->renderer, 20, 22, 26, 255);
+        SDL_Color bg = screen->status_bg;
+        SDL_SetRenderDrawColor(screen->renderer, bg.r, bg.g, bg.b, 255);
         sc_sdl_render_clear(screen->renderer);
-        if (screen->status_tex && screen->status_tex_w > 0
-                && screen->status_tex_h > 0) {
-            int ow = 0, oh = 0;
-            if (SDL_GetCurrentRenderOutputSize(screen->renderer, &ow, &oh)
-                    && ow > 0 && oh > 0) {
-                float w = (float) screen->status_tex_w;
-                float h = (float) screen->status_tex_h;
-                float max_w = (float) MAX(1, ow - 24);
-                float max_h = (float) MAX(1, oh - 24);
-                if (w > max_w || h > max_h) {
-                    float scale = MIN(max_w / w, max_h / h);
-                    w *= scale;
-                    h *= scale;
-                }
-                SDL_FRect dst = {
-                    .x = (float) (int) (((float) ow - w) * 0.5f),
-                    .y = (float) (int) (((float) oh - h) * 0.5f),
-                    .w = w,
-                    .h = h,
-                };
-                SDL_RenderTexture(screen->renderer, screen->status_tex, NULL, &dst);
-            }
+#ifdef _WIN32
+        if (screen->status_tex) {
+            sc_fluent_render_waiting(screen->renderer, screen->status_tex);
         }
+#endif
         SDL_RenderPresent(screen->renderer);
         return;
     }
@@ -611,9 +592,7 @@ sc_screen_init(struct sc_screen *screen,
     screen->waiting = params->native_hwnd != NULL;
     screen->has_sized_once = params->preserve_initial_size;
     screen->status_tex = NULL;
-    screen->status_tex_w = 0;
-    screen->status_tex_h = 0;
-    screen->status_text[0] = '\0';
+    screen->status_bg = (SDL_Color) {20, 22, 26, 255};
     screen->controller = params->controller;
 
     screen->resize_pending = false;
@@ -879,7 +858,6 @@ error_destroy_mutex:
 static void
 sc_screen_show_initial_window(struct sc_screen *screen) {
     clear_status_texture(screen);
-    screen->status_text[0] = '\0';
 
     if (screen->native_hwnd && screen->has_sized_once) {
         if (screen->host_aspect_cb) {
@@ -1576,111 +1554,28 @@ sc_screen_convert_window_to_frame_coords(struct sc_screen *screen,
     return result;
 }
 
-void
-sc_screen_set_status_text(struct sc_screen *screen, const char *text) {
-    if (!screen || !screen->renderer) {
-        return;
-    }
-    const char *next = text ? text : "";
-    bool same = strcmp(screen->status_text, next) == 0;
-    if (same && (!*next || screen->status_tex)) {
-        return;
-    }
-    strncpy(screen->status_text, next, sizeof(screen->status_text) - 1);
-    screen->status_text[sizeof(screen->status_text) - 1] = '\0';
-    clear_status_texture(screen);
-
 #ifdef _WIN32
-    if (*next) {
-        wchar_t *wide = sc_str_to_wchars(next);
-        if (wide) {
-            UINT dpi = 96;
-            if (screen->native_hwnd) {
-                typedef UINT (WINAPI *dpi_fn)(HWND);
-                dpi_fn get_dpi = (dpi_fn) (void *) GetProcAddress(
-                    GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
-                if (get_dpi) {
-                    dpi = get_dpi((HWND) screen->native_hwnd);
-                }
-            }
-            HDC screen_dc = GetDC(NULL);
-            HDC mem_dc = CreateCompatibleDC(screen_dc);
-            if (screen_dc) {
-                ReleaseDC(NULL, screen_dc);
-            }
-            int font_h = -MulDiv(24, (int) dpi, 96);
-            HFONT font = CreateFontW(font_h, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE,
-                                     FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                                     CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                     DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-            if (mem_dc && font) {
-                HGDIOBJ old_font = SelectObject(mem_dc, font);
-                RECT measure = {0, 0, 0, 0};
-                DrawTextW(mem_dc, wide, -1, &measure,
-                          DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
-                int pad_x = MulDiv(24, (int) dpi, 96);
-                int pad_y = MulDiv(12, (int) dpi, 96);
-                int w = MAX(16, (int) (measure.right - measure.left) + pad_x * 2);
-                int h = MAX(16, (int) (measure.bottom - measure.top) + pad_y * 2);
-
-                BITMAPINFO bmi = {0};
-                bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
-                bmi.bmiHeader.biWidth = w;
-                bmi.bmiHeader.biHeight = -h; // top-down DIB
-                bmi.bmiHeader.biPlanes = 1;
-                bmi.bmiHeader.biBitCount = 32;
-                bmi.bmiHeader.biCompression = BI_RGB;
-
-                void *bits = NULL;
-                HBITMAP dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS,
-                                               &bits, NULL, 0);
-                if (dib && bits) {
-                    HGDIOBJ old_bmp = SelectObject(mem_dc, dib);
-                    RECT rc = {0, 0, w, h};
-                    HBRUSH bg = CreateSolidBrush(RGB(20, 22, 26));
-                    FillRect(mem_dc, &rc, bg);
-                    DeleteObject(bg);
-                    SetBkMode(mem_dc, TRANSPARENT);
-                    SetTextColor(mem_dc, RGB(215, 220, 228));
-                    DrawTextW(mem_dc, wide, -1, &rc,
-                              DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
-                    GdiFlush();
-
-                    SDL_Surface *surf = SDL_CreateSurfaceFrom(
-                        w, h, SDL_PIXELFORMAT_XRGB8888, bits, w * 4);
-                    if (surf) {
-                        SDL_Texture *tex =
-                            SDL_CreateTextureFromSurface(screen->renderer, surf);
-                        if (tex) {
-                            SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
-                            screen->status_tex = tex;
-                            screen->status_tex_w = w;
-                            screen->status_tex_h = h;
-                        }
-                        SDL_DestroySurface(surf);
-                    }
-                    SelectObject(mem_dc, old_bmp);
-                }
-                if (dib) {
-                    DeleteObject(dib);
-                }
-                SelectObject(mem_dc, old_font);
-            }
-            if (font) {
-                DeleteObject(font);
-            }
-            if (mem_dc) {
-                DeleteDC(mem_dc);
-            }
-            free(wide);
-        }
+void
+sc_screen_set_waiting_view(struct sc_screen *screen, bool connecting) {
+    if (!screen->waiting && screen->window_shown) {
+        return;
     }
-#endif
-
-    if (screen->waiting || !screen->window_shown) {
-        sc_screen_render(screen, false);
+    clear_status_texture(screen);
+    struct sc_fluent_colors colors = sc_fluent_colors();
+    screen->status_bg = (SDL_Color) {
+        GetRValue(colors.canvas), GetGValue(colors.canvas),
+        GetBValue(colors.canvas), 255,
+    };
+    UINT dpi = sc_fluent_dpi(screen->native_hwnd);
+    SDL_Texture *tex = sc_fluent_waiting_texture(screen->renderer, dpi,
+                                                 &colors, connecting);
+    if (tex) {
+        SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+        screen->status_tex = tex;
     }
+    sc_screen_render(screen, false);
 }
+#endif
 
 void
 sc_screen_detach(struct sc_screen *screen) {

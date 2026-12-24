@@ -78,9 +78,7 @@ struct sc_screen {
     bool has_sized_once;
     bool host_fullscreen;
     SDL_Texture *status_tex;
-    int status_tex_w;
-    int status_tex_h;
-    char status_text[64];
+    SDL_Color status_bg;
     SDL_Window *window;
     SDL_Renderer *renderer;
 #ifdef SC_DISPLAY_FORCE_OPENGL_CORE_PROFILE
@@ -181,7 +179,9 @@ void sc_screen_detach(struct sc_screen *screen);
 bool sc_screen_rebind(struct sc_screen *screen,
                       const struct sc_screen_bind_params *params);
 void sc_screen_enter_waiting(struct sc_screen *screen);
-void sc_screen_set_status_text(struct sc_screen *screen, const char *text);
+#ifdef _WIN32
+void sc_screen_set_waiting_view(struct sc_screen *screen, bool connecting);
+#endif
 
 // initialize screen, create window, renderer and texture (window is hidden)
 bool
