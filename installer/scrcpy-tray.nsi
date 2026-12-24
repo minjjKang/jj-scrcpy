@@ -2,7 +2,7 @@
 Unicode true
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.0.1"
+  !define APP_VERSION "1.0.2"
 !endif
 !ifndef DIST_DIR
   !define DIST_DIR "..\dist"
@@ -94,6 +94,47 @@ Function CloseRunningApp
       IntOp $3 $3 + 1
     ${Loop}
   ${EndIf}
+  ; If the bundled adb.exe is running and locked, stop adb server cleanly
+  ${If} ${FileExists} "$INSTDIR\adb.exe"
+    ClearErrors
+    FileOpen $4 "$INSTDIR\adb.exe" a
+    ${IfNot} ${Errors}
+      FileClose $4
+    ${Else}
+      nsExec::Exec /TIMEOUT=5000 '"$INSTDIR\adb.exe" kill-server'
+      Pop $0
+      StrCpy $3 0
+      ${DoWhile} $3 < 10
+        ClearErrors
+        FileOpen $4 "$INSTDIR\adb.exe" a
+        ${IfNot} ${Errors}
+          FileClose $4
+          ${Break}
+        ${EndIf}
+        Sleep 500
+        IntOp $3 $3 + 1
+      ${Loop}
+      ClearErrors
+      FileOpen $4 "$INSTDIR\adb.exe" a
+      ${IfNot} ${Errors}
+        FileClose $4
+      ${Else}
+        nsExec::Exec /TIMEOUT=3000 'taskkill.exe /F /IM adb.exe'
+        Pop $0
+        StrCpy $3 0
+        ${DoWhile} $3 < 5
+          ClearErrors
+          FileOpen $4 "$INSTDIR\adb.exe" a
+          ${IfNot} ${Errors}
+            FileClose $4
+            ${Break}
+          ${EndIf}
+          Sleep 300
+          IntOp $3 $3 + 1
+        ${Loop}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Function un.CloseRunningApp
@@ -116,6 +157,46 @@ Function un.CloseRunningApp
       Sleep 500
       IntOp $3 $3 + 1
     ${Loop}
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\adb.exe"
+    ClearErrors
+    FileOpen $4 "$INSTDIR\adb.exe" a
+    ${IfNot} ${Errors}
+      FileClose $4
+    ${Else}
+      nsExec::Exec /TIMEOUT=5000 '"$INSTDIR\adb.exe" kill-server'
+      Pop $0
+      StrCpy $3 0
+      ${DoWhile} $3 < 10
+        ClearErrors
+        FileOpen $4 "$INSTDIR\adb.exe" a
+        ${IfNot} ${Errors}
+          FileClose $4
+          ${Break}
+        ${EndIf}
+        Sleep 500
+        IntOp $3 $3 + 1
+      ${Loop}
+      ClearErrors
+      FileOpen $4 "$INSTDIR\adb.exe" a
+      ${IfNot} ${Errors}
+        FileClose $4
+      ${Else}
+        nsExec::Exec /TIMEOUT=3000 'taskkill.exe /F /IM adb.exe'
+        Pop $0
+        StrCpy $3 0
+        ${DoWhile} $3 < 5
+          ClearErrors
+          FileOpen $4 "$INSTDIR\adb.exe" a
+          ${IfNot} ${Errors}
+            FileClose $4
+            ${Break}
+          ${EndIf}
+          Sleep 300
+          IntOp $3 $3 + 1
+        ${Loop}
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 

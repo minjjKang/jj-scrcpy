@@ -8,7 +8,7 @@
 
 struct sc_custom_adb_cmd {
     char name[128];
-    char command[512];
+    char command[4096];
 };
 
 struct sc_custom_adb_cmd_list {
@@ -44,13 +44,6 @@ sc_adb_cmds_parse(const char *text, struct sc_custom_adb_cmd_list *out);
 
 char *
 sc_adb_cmds_serialize(const struct sc_custom_adb_cmd_list *list);
-
-bool
-sc_adb_cmds_tokenize_args(const char *command, char ***out_argv,
-                          size_t *out_argc);
-
-void
-sc_adb_cmds_free_argv(char **argv, size_t argc);
 
 #ifdef _WIN32
 bool

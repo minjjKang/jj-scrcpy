@@ -19,12 +19,10 @@ void sc_win_host_update(struct sc_win_host *host,
                         const struct sc_adb_device_list *list,
                         const struct sc_reconnect_fsm *fsm);
 void sc_win_host_set_commands(struct sc_win_host *host,
-                              const struct sc_custom_adb_cmd_list *cmds,
-                              bool device_connected);
+                              const struct sc_custom_adb_cmd_list *cmds);
 bool sc_win_host_manage_commands_dialog(struct sc_win_host *host,
                                         struct sc_custom_adb_cmd_list *cmds,
-                                        bool add_mode, bool device_connected,
-                                        int *out_run_index);
+                                        bool add_mode, int *out_run_index);
 void sc_win_host_set_update_state(struct sc_win_host *host, bool available,
                                   bool downloading, const char *version);
 void sc_win_host_notify(struct sc_win_host *host, const char *title,
@@ -36,5 +34,7 @@ void sc_win_host_title(void *userdata, const char *title);
 HWND sc_win_host_get_hwnd(struct sc_win_host *host);
 HWND sc_win_host_get_canvas_hwnd(struct sc_win_host *host);
 HWND sc_win_host_get_combo_hwnd(struct sc_win_host *host);
+HWND sc_win_host_get_panel_hwnd(struct sc_win_host *host);
+bool sc_win_host_is_panel_expanded(struct sc_win_host *host);
 
 #endif

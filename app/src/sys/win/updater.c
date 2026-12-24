@@ -22,6 +22,7 @@
 #define SC_UPDATER_MAX_SUMS_BYTES      (64u * 1024u)
 #define SC_UPDATER_MAX_INSTALLER_BYTES (128u * 1024u * 1024u)
 #define SC_UPDATER_MAX_REDIRECTS       5
+#define SC_UPDATER_MAX_URL_LEN         8192u
 
 #ifndef SCRCPY_TRAY_VERSION
 # define SCRCPY_TRAY_VERSION "1.0.0"
@@ -765,7 +766,8 @@ track_thread_done(void) {
 static void
 cleanup_finished_thread_locked(void) {
     if (updater_thread) {
-        DWORD state = WaitForSingleObject(updater_thread, 0);
+        DWORD timeout = atomic_load(&updater_busy) ? 0 : 2000;
+        DWORD state = WaitForSingleObject(updater_thread, timeout);
         if (state == WAIT_OBJECT_0) {
             CloseHandle(updater_thread);
             updater_thread = NULL;
@@ -774,8 +776,8 @@ cleanup_finished_thread_locked(void) {
 }
 
 static bool
-split_https_url(const char *url, char host[128], char path[512]) {
-    if (!sc_updater_url_allowed(url)) {
+split_https_url(const char *url, char host[128], char *path, size_t path_size) {
+    if (!sc_updater_url_allowed(url) || !path || !path_size) {
         return false;
     }
     const char *h = url + 8;
@@ -788,20 +790,36 @@ split_https_url(const char *url, char host[128], char path[512]) {
     if (!copy_bounded(host, 128, h, hlen)) {
         return false;
     }
-    const char *p = (*end == '/') ? end : "/";
-    if (!copy_bounded(path, 512, p, strlen(p))) {
-        return false;
+    if (*end == '/') {
+        const char *frag = strchr(end, '#');
+        size_t plen = frag ? (size_t) (frag - end) : strlen(end);
+        return copy_bounded(path, path_size, end, plen);
     }
-    return true;
+    if (*end == '?') {
+        const char *frag = strchr(end, '#');
+        size_t qlen = frag ? (size_t) (frag - end) : strlen(end);
+        if (qlen + 1 >= path_size) {
+            return false;
+        }
+        path[0] = '/';
+        memcpy(path + 1, end, qlen);
+        path[qlen + 1] = '\0';
+        return true;
+    }
+    return copy_bounded(path, path_size, "/", 1);
 }
 
 static bool
-query_redirect_location(HINTERNET req, char out_url[512]) {
+query_redirect_location(HINTERNET req, char *out_url, size_t out_size) {
+    if (!out_url || !out_size) {
+        return false;
+    }
     DWORD bytes = 0;
     WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION,
                         WINHTTP_HEADER_NAME_BY_INDEX, NULL, &bytes,
                         WINHTTP_NO_HEADER_INDEX);
-    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || !bytes || bytes > 1024) {
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || !bytes
+            || bytes > out_size * sizeof(wchar_t)) {
         return false;
     }
     wchar_t *wide = malloc(bytes + sizeof(wchar_t));
@@ -809,13 +827,15 @@ query_redirect_location(HINTERNET req, char out_url[512]) {
         return false;
     }
     bool ok = false;
+    DWORD actual_bytes = bytes + sizeof(wchar_t);
     if (WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION,
-                            WINHTTP_HEADER_NAME_BY_INDEX, wide, &bytes,
+                            WINHTTP_HEADER_NAME_BY_INDEX, wide, &actual_bytes,
                             WINHTTP_NO_HEADER_INDEX)) {
-        wide[bytes / sizeof(wchar_t)] = L'\0';
+        size_t wlen = actual_bytes / sizeof(wchar_t);
+        wide[wlen] = L'\0';
         char *utf8 = sc_str_from_wchars(wide);
         if (utf8) {
-            ok = copy_bounded(out_url, 512, utf8, strlen(utf8));
+            ok = copy_bounded(out_url, out_size, utf8, strlen(utf8));
             free(utf8);
         }
     }
@@ -827,9 +847,21 @@ static bool
 http_get(const char *start_url, const wchar_t *extra_headers,
          char **out_buf, size_t *out_len, HANDLE out_file,
          size_t max_bytes, char *err, size_t err_size) {
-    char current_url[512];
-    if (!copy_bounded(current_url, sizeof(current_url), start_url,
+    char *current_url = malloc(SC_UPDATER_MAX_URL_LEN);
+    char *next_url = malloc(SC_UPDATER_MAX_URL_LEN);
+    char *path = malloc(SC_UPDATER_MAX_URL_LEN);
+    if (!current_url || !next_url || !path) {
+        free(current_url);
+        free(next_url);
+        free(path);
+        set_err(err, err_size, "Out of memory");
+        return false;
+    }
+    if (!copy_bounded(current_url, SC_UPDATER_MAX_URL_LEN, start_url,
                       strlen(start_url))) {
+        free(current_url);
+        free(next_url);
+        free(path);
         set_err(err, err_size, "Update URL too long");
         return false;
     }
@@ -845,6 +877,9 @@ http_get(const char *start_url, const wchar_t *extra_headers,
                               WINHTTP_NO_PROXY_BYPASS, 0);
     }
     if (!session) {
+        free(current_url);
+        free(next_url);
+        free(path);
         set_err(err, err_size, "Failed to initialize WinHTTP");
         return false;
     }
@@ -860,8 +895,8 @@ http_get(const char *start_url, const wchar_t *extra_headers,
             set_err(err, err_size, "Update cancelled");
             goto end;
         }
-        char host[128], path[512];
-        if (!split_https_url(current_url, host, path)) {
+        char host[128];
+        if (!split_https_url(current_url, host, path, SC_UPDATER_MAX_URL_LEN)) {
             set_err(err, err_size, "Blocked untrusted update URL");
             goto end;
         }
@@ -915,19 +950,30 @@ http_get(const char *start_url, const wchar_t *extra_headers,
         }
         if (status == 301 || status == 302 || status == 303
                 || status == 307 || status == 308) {
-            char next_url[512];
-            bool has_loc = query_redirect_location(req, next_url);
+            bool has_loc = query_redirect_location(req, next_url,
+                                                   SC_UPDATER_MAX_URL_LEN);
             WinHttpCloseHandle(req);
             WinHttpCloseHandle(conn);
             if (!has_loc) {
                 set_err(err, err_size, "Invalid redirect response");
                 goto end;
             }
+            if (next_url[0] == '/') {
+                char resolved[SC_UPDATER_MAX_URL_LEN];
+                int n = snprintf(resolved, sizeof(resolved),
+                                 "https://%s%s", host, next_url);
+                if (n <= 0 || (size_t) n >= sizeof(resolved)) {
+                    set_err(err, err_size, "Redirect URL too long");
+                    goto end;
+                }
+                copy_bounded(next_url, SC_UPDATER_MAX_URL_LEN,
+                             resolved, (size_t) n);
+            }
             if (!sc_updater_url_allowed(next_url)) {
                 set_err(err, err_size, "Redirect to untrusted host blocked");
                 goto end;
             }
-            copy_bounded(current_url, sizeof(current_url),
+            copy_bounded(current_url, SC_UPDATER_MAX_URL_LEN,
                          next_url, strlen(next_url));
             extra_headers = NULL;
             continue;
@@ -1035,6 +1081,9 @@ http_get(const char *start_url, const wchar_t *extra_headers,
 
 end:
     free(mem);
+    free(path);
+    free(next_url);
+    free(current_url);
     WinHttpCloseHandle(session);
     return ok;
 }
@@ -1098,12 +1147,12 @@ check_thread_proc(LPVOID arg) {
 
 done:
     free(body);
+    track_thread_done();
     if (!atomic_load(&updater_cancel)) {
         push_check_result(res);
     } else {
         free(res);
     }
-    track_thread_done();
     return 0;
 }
 
@@ -1208,6 +1257,8 @@ download_thread_proc(LPVOID arg) {
     }
     part_created = false;
 
+    free(info);
+    track_thread_done();
     if (!atomic_load(&updater_cancel)) {
         char *utf8 = sc_str_from_wchars(final_path);
         struct sc_update_download_result *done = calloc(1, sizeof(*done));
@@ -1224,8 +1275,6 @@ download_thread_proc(LPVOID arg) {
             }
         }
     }
-    free(info);
-    track_thread_done();
     return 0;
 
 fail:
@@ -1235,11 +1284,11 @@ fail:
     if (part_created) {
         DeleteFileW(part_path);
     }
+    free(info);
+    track_thread_done();
     if (!atomic_load(&updater_cancel)) {
         push_download_failed(err);
     }
-    free(info);
-    track_thread_done();
     return 1;
 }
 

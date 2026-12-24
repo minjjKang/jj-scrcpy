@@ -120,6 +120,17 @@ test_url_allowlist(void) {
     assert(!sc_updater_url_allowed("https://user@github.com/a"));
     assert(!sc_updater_url_allowed("https://github.com:8443/a"));
     assert(!sc_updater_url_allowed(""));
+
+    // Realistic signed GitHub release-assets CDN redirect URL (> 1000 chars).
+    char long_url[1400];
+    const char *prefix =
+        "https://release-assets.githubusercontent.com/github-production-release-asset/123456789/test?sig=";
+    size_t plen = strlen(prefix);
+    memcpy(long_url, prefix, plen);
+    memset(long_url + plen, 'a', 1100);
+    long_url[plen + 1100] = '\0';
+    assert(strlen(long_url) > 1024);
+    assert(sc_updater_url_allowed(long_url));
 }
 
 #ifdef _WIN32

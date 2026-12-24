@@ -44,30 +44,21 @@ show_msg(struct sc_tray_app *app, const char *text, UINT flags) {
     }
 }
 
-static bool
-device_ready_for_cmd(const struct sc_tray_app *app) {
-    return app->fsm.online && *app->fsm.target_serial;
-}
-
 static void
-sync_command_menu(struct sc_tray_app *app) {
-    sc_win_host_set_commands(app->host, &app->adb_cmds,
-                             device_ready_for_cmd(app));
+sync_command_panel(struct sc_tray_app *app) {
+    sc_win_host_set_commands(app->host, &app->adb_cmds);
 }
 
 static void
 run_custom_command(struct sc_tray_app *app, size_t index) {
-    if (!device_ready_for_cmd(app)) {
-        show_msg(app, "No connected device to send command to.",
-                 MB_OK | MB_ICONWARNING);
-        return;
-    }
     if (index >= app->adb_cmds.count) {
         return;
     }
+    const char *serial = (app->fsm.online && *app->fsm.target_serial)
+                       ? app->fsm.target_serial : NULL;
     const struct sc_custom_adb_cmd *cmd = &app->adb_cmds.items[index];
-    if (!sc_adb_cmds_run_async(app->fsm.target_serial, cmd->name, cmd->command)) {
-        show_msg(app, "Another custom ADB command is already running.",
+    if (!sc_adb_cmds_run_async(serial, cmd->name, cmd->command)) {
+        show_msg(app, "Another command is already running.",
                  MB_OK | MB_ICONINFORMATION);
     }
 }
@@ -179,11 +170,10 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
             bool add_mode = event->user.data1 != NULL;
             int run_idx = -1;
             bool changed = sc_win_host_manage_commands_dialog(
-                app->host, &app->adb_cmds, add_mode,
-                device_ready_for_cmd(app), &run_idx);
+                app->host, &app->adb_cmds, add_mode, &run_idx);
             if (changed) {
                 sc_adb_cmds_save(&app->adb_cmds);
-                sync_command_menu(app);
+                sync_command_panel(app);
             }
             if (run_idx >= 0) {
                 run_custom_command(app, (size_t) run_idx);
@@ -416,7 +406,6 @@ run_loop(struct sc_tray_app *app, int smoke_ms) {
         }
         if (dirty) {
             sc_win_host_update(app->host, &app->devices, f);
-            sync_command_menu(app);
             dirty = false;
         }
         sc_tick deadline = MIN(smoke, shutdown_limit);
@@ -516,7 +505,7 @@ scrcpy_tray_run(const struct scrcpy_options *options,
     sc_screen_set_status_text(&app.screen, "Disconnected");
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T) -1, (SIZE_T) -1);
     sc_adb_cmds_load(&app.adb_cmds);
-    sync_command_menu(&app);
+    sync_command_panel(&app);
     if (!sc_session_retirement_start(&app.retirement)) {
         goto destroy_screen;
     }
