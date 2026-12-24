@@ -11,5 +11,5 @@ option('d3d11va', type: 'boolean', value: true, description: 'Enable D3D11VA har
 option('videotoolbox', type: 'boolean', value: true, description: 'Enable VideoToolbox hardware decoding (macOS)')
 
 option('tests', type: 'boolean', value: false, description: 'Build unit tests')
-option('tray_version', type: 'string', value: '1.0.2', description: 'jj-scrcpy application version')
+option('tray_version', type: 'string', value: '1.0.3', description: 'jj-scrcpy application version')
 option('github_repo', type: 'string', value: 'minjjKang/jj-scrcpy', description: 'GitHub owner/repo for release auto-updates')
