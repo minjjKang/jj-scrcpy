@@ -55,6 +55,32 @@ test_parse_serialize_multiline(void) {
     assert(strcmp(legacy.items[0].name, "Legacy") == 0);
     assert(strcmp(legacy.items[0].command, "shell getprop ro.product.model") == 0);
     sc_adb_cmds_destroy(&legacy);
+
+    assert(sc_adb_cmds_parse("Old\tadb -s %ANDROID_SERIAL% root\\necho %scrcpy_serial%\n",
+                             &legacy));
+    assert(legacy.count == 1);
+    assert(!strcmp(legacy.items[0].command, "adb -s %dev% root\necho %dev%"));
+    sc_adb_cmds_destroy(&legacy);
+}
+
+static void
+test_add_device(void) {
+    char *empty = sc_adb_cmds_add_device("");
+    assert(empty && !*empty);
+    free(empty);
+
+    const char *input = "adb root\r\n  ADB.EXE\tshell echo 한글\n\n"
+                        "echo adb root\nadb -s other root\nadb -d shell\n"
+                        "adbhelper root\nadb";
+    const char *expected = "adb -s %dev% root\r\n  ADB.EXE -s %dev%\tshell echo 한글\n\n"
+                           "echo adb root\nadb -s other root\nadb -d shell\n"
+                           "adbhelper root\nadb";
+    char *updated = sc_adb_cmds_add_device(input);
+    assert(updated && !strcmp(updated, expected));
+    char *again = sc_adb_cmds_add_device(updated);
+    assert(again && !strcmp(again, expected));
+    free(again);
+    free(updated);
 }
 
 static void
@@ -76,7 +102,7 @@ test_direct_adb_fast_path(void) {
 
     // Must fall back to shell when metacharacters or non-adb commands are used.
     assert(!sc_adb_cmds_parse_direct_adb("adb shell ls | grep a", &argv, &argc));
-    assert(!sc_adb_cmds_parse_direct_adb("adb shell echo %ANDROID_SERIAL%", &argv, &argc));
+    assert(!sc_adb_cmds_parse_direct_adb("adb shell echo %dev%", &argv, &argc));
     assert(!sc_adb_cmds_parse_direct_adb("adb shell ls > out.txt", &argv, &argc));
     assert(!sc_adb_cmds_parse_direct_adb("adb shell a && adb shell b", &argv, &argc));
     assert(!sc_adb_cmds_parse_direct_adb("echo hello", &argv, &argc));
@@ -157,12 +183,56 @@ test_separators_and_pins(void) {
     sc_adb_cmds_destroy(&mixed);
 }
 
+static void
+test_panel_reorder(void) {
+    struct sc_custom_adb_cmd_list list = {0};
+    assert(sc_adb_cmds_add(&list, "A", "echo a"));
+    assert(sc_adb_cmds_add_ex(&list, "Top", "echo t", SC_CMD_PIN_TOP));
+    assert(sc_adb_cmds_add(&list, "B", "echo b"));
+    assert(sc_adb_cmds_insert_separator(&list, 3, SC_CMD_PIN_NONE));
+    assert(sc_adb_cmds_add_ex(&list, "Bottom", "echo z", SC_CMD_PIN_BOTTOM));
+
+    // Both halves of A and the gap before B are the same visual position.
+    assert(!sc_adb_cmds_reorder(&list, 0, 0, SC_CMD_PIN_NONE));
+    assert(!sc_adb_cmds_reorder(&list, 0, 1, SC_CMD_PIN_NONE));
+    assert(!sc_adb_cmds_reorder(&list, 0, 2, SC_CMD_PIN_NONE));
+    assert(!sc_adb_cmds_reorder(&list, 5, 0, SC_CMD_PIN_NONE));
+    assert(!sc_adb_cmds_reorder(&list, 0, 6, SC_CMD_PIN_NONE));
+    assert(!sc_adb_cmds_reorder(&list, 0, 2, (enum sc_cmd_pin) 99));
+    assert(sc_adb_cmds_reorder(&list, 0, 4, SC_CMD_PIN_NONE));
+    assert(!strcmp(list.items[1].name, "B"));
+    assert(list.items[2].kind == SC_CMD_KIND_SEPARATOR);
+    assert(!strcmp(list.items[3].name, "A"));
+    assert(sc_adb_cmds_reorder(&list, 2, 1, SC_CMD_PIN_NONE));
+    assert(list.items[1].kind == SC_CMD_KIND_SEPARATOR);
+    assert(sc_adb_cmds_reorder(&list, 2, 0, SC_CMD_PIN_TOP));
+    assert(sc_adb_cmds_reorder(&list, 3, list.count, SC_CMD_PIN_BOTTOM));
+
+    char *data = sc_adb_cmds_serialize(&list);
+    assert(data);
+    struct sc_custom_adb_cmd_list saved = {0};
+    assert(sc_adb_cmds_parse(data, &saved));
+    assert(saved.count == 5);
+    assert(!strcmp(saved.items[0].name, "B"));
+    assert(saved.items[0].pin == SC_CMD_PIN_TOP);
+    assert(!strcmp(saved.items[1].name, "Top"));
+    assert(saved.items[2].kind == SC_CMD_KIND_SEPARATOR);
+    assert(!strcmp(saved.items[3].name, "Bottom"));
+    assert(!strcmp(saved.items[4].command, "echo a"));
+    assert(saved.items[4].pin == SC_CMD_PIN_BOTTOM);
+    free(data);
+    sc_adb_cmds_destroy(&saved);
+    sc_adb_cmds_destroy(&list);
+}
+
 int
 main(int argc, char *argv[]) {
     (void) argc;
     (void) argv;
     test_parse_serialize_multiline();
+    test_add_device();
     test_direct_adb_fast_path();
     test_separators_and_pins();
+    test_panel_reorder();
     return 0;
 }

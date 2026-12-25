@@ -32,6 +32,7 @@ struct sc_custom_adb_cmd_list {
 };
 
 struct sc_adb_cmd_result {
+    uint32_t window_id;
     char name[128];
     char output[2048];
     int exit_code;
@@ -66,6 +67,12 @@ sc_adb_cmds_set_pin(struct sc_custom_adb_cmd_list *list, size_t index,
 bool
 sc_adb_cmds_move(struct sc_custom_adb_cmd_list *list, size_t from, size_t to);
 
+// Insert before slot (count means append), using indices before removal.
+// Returns false for invalid input or an unchanged visible order.
+bool
+sc_adb_cmds_reorder(struct sc_custom_adb_cmd_list *list, size_t from,
+                    size_t slot, enum sc_cmd_pin pin);
+
 bool
 sc_adb_cmds_remove(struct sc_custom_adb_cmd_list *list, size_t index);
 
@@ -74,6 +81,10 @@ sc_adb_cmds_parse(const char *text, struct sc_custom_adb_cmd_list *out);
 
 char *
 sc_adb_cmds_serialize(const struct sc_custom_adb_cmd_list *list);
+
+// Returns an owned copy with the active device added to plain adb commands.
+char *
+sc_adb_cmds_add_device(const char *text);
 
 bool
 sc_adb_cmds_parse_direct_adb(const char *line, char ***out_argv,
@@ -90,7 +101,7 @@ bool
 sc_adb_cmds_save(const struct sc_custom_adb_cmd_list *list);
 
 bool
-sc_adb_cmds_run_async(const char *serial, const char *name,
+sc_adb_cmds_run_async(uint32_t window_id, const char *serial, const char *name,
                       const char *command);
 
 void

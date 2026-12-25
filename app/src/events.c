@@ -15,9 +15,17 @@ static bool stopped;
 
 bool
 sc_push_event_impl(uint32_t type, void *ptr, const char *name) {
+    return sc_push_window_event_impl(type, 0, 0, ptr, name);
+}
+
+bool
+sc_push_window_event_impl(uint32_t type, uint32_t window_id, int32_t code,
+                          void *ptr, const char *name) {
     SDL_Event event = {
         .user = {
             .type = type,
+            .windowID = window_id,
+            .code = code,
             .data1 = ptr,
         }
     };

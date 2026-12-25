@@ -93,7 +93,7 @@ scrcpy(struct scrcpy_options *options) {
     if (!sc_adb_init()) {
         return SCRCPY_EXIT_FAILURE;
     }
-    struct sc_session *s = sc_session_create(0, options, options->serial);
+    struct sc_session *s = sc_session_create(0, 0, options, options->serial);
     if (!s) {
         sc_adb_destroy();
         return SCRCPY_EXIT_FAILURE;

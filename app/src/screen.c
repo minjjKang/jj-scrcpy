@@ -454,6 +454,9 @@ event_watcher(void *data, SDL_Event *event) {
     if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
             || event->type == SDL_EVENT_WINDOW_RESIZED) {
         struct sc_screen *screen = data;
+        if (event->window.windowID != screen->window_id) {
+            return true;
+        }
         assert(screen->video);
         // In practice, it seems to always be called from the same thread in
         // that specific case. Anyway, it's just a workaround.
@@ -495,7 +498,8 @@ sc_screen_frame_sink_open(struct sc_frame_sink *sink,
     size->width = session->video.width;
     size->height = session->video.height;
 
-    bool ok = sc_push_event_with_data(SC_EVENT_OPEN_WINDOW, size);
+    bool ok = sc_push_window_event_ex(SC_EVENT_OPEN_WINDOW, screen->window_id,
+                                        (int32_t) screen->bind_seq, size);
     if (!ok) {
         free(size);
         return false;
@@ -540,7 +544,8 @@ sc_screen_frame_sink_push(struct sc_frame_sink *sink, const AVFrame *frame) {
         // this new frame instead
     } else {
         // Post the event on the UI thread
-        bool ok = sc_push_event(SC_EVENT_NEW_FRAME);
+        bool ok = sc_push_window_event_ex(SC_EVENT_NEW_FRAME, screen->window_id,
+                                          (int32_t) screen->bind_seq, NULL);
         if (!ok) {
             return SC_SINK_KO;
         }
@@ -701,6 +706,8 @@ sc_screen_init(struct sc_screen *screen,
         LOGE("Could not create window: %s", SDL_GetError());
         goto error_destroy_fps_counter;
     }
+    screen->window_id = SDL_GetWindowID(screen->window);
+    screen->bind_seq = 0;
 
     // The window has been created with a size in logical units
     struct sc_size size = {
@@ -989,22 +996,24 @@ sc_screen_destroy(struct sc_screen *screen) {
     sc_fps_counter_destroy(&screen->fps_counter);
     sc_mutex_destroy(&screen->mutex);
 
-    SDL_Event event;
-    bool has_event =
-        sc_dequeue_event(SC_EVENT_DISCONNECTED_ICON_LOADED, &event);
-    if (has_event) {
-        assert(event.type == SC_EVENT_DISCONNECTED_ICON_LOADED);
-        // The event was posted, but not handled, the icon must be freed
-        SDL_Surface *dangling_icon = event.user.data1;
-        sc_icon_destroy(dangling_icon);
-    }
+    if (!screen->native_hwnd) {
+        SDL_Event event;
+        bool has_event =
+            sc_dequeue_event(SC_EVENT_DISCONNECTED_ICON_LOADED, &event);
+        if (has_event) {
+            assert(event.type == SC_EVENT_DISCONNECTED_ICON_LOADED);
+            // The event was posted, but not handled, the icon must be freed
+            SDL_Surface *dangling_icon = event.user.data1;
+            sc_icon_destroy(dangling_icon);
+        }
 
-    has_event = sc_dequeue_event(SC_EVENT_OPEN_WINDOW, &event);
-    if (has_event) {
-        assert(event.type == SC_EVENT_OPEN_WINDOW);
-        // The event was posted, but not handled, the size must be freed
-        struct sc_size * size = event.user.data1;
-        free(size);
+        has_event = sc_dequeue_event(SC_EVENT_OPEN_WINDOW, &event);
+        if (has_event) {
+            assert(event.type == SC_EVENT_OPEN_WINDOW);
+            // The event was posted, but not handled, the size must be freed
+            struct sc_size *size = event.user.data1;
+            free(size);
+        }
     }
 }
 
@@ -1344,6 +1353,10 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
     }
     switch (event->type) {
         case SC_EVENT_OPEN_WINDOW: {
+            if (screen->waiting || (uint32_t) event->user.code != screen->bind_seq) {
+                free(event->user.data1);
+                return true;
+            }
             struct sc_size *size = event->user.data1;
             assert(size);
 
@@ -1362,6 +1375,9 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
             return true;
         }
         case SC_EVENT_NEW_FRAME: {
+            if ((uint32_t) event->user.code != screen->bind_seq) {
+                return true;
+            }
             bool ok = sc_screen_update_frame(screen);
             if (!ok) {
                 LOGE("Frame update failed");
@@ -1601,11 +1617,7 @@ sc_screen_enter_waiting(struct sc_screen *screen) {
     // No producer can touch fb after the retirement acknowledgement.
     screen->waiting = true;
     screen->window_shown = false;
-    SDL_Event event;
-    while (sc_dequeue_event(SC_EVENT_OPEN_WINDOW, &event)) {
-        free(event.user.data1);
-    }
-    SDL_FlushEvent(SC_EVENT_NEW_FRAME);
+    ++screen->bind_seq;
     sc_frame_buffer_destroy(&screen->fb);
     av_frame_free(&screen->frame);
     av_frame_free(&screen->resume_frame);
@@ -1617,9 +1629,6 @@ sc_screen_enter_waiting(struct sc_screen *screen) {
         screen->host_title_cb(screen->host_userdata, "jj-scrcpy");
     }
     sc_screen_render(screen, false);
-#ifdef _WIN32
-    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T) -1, (SIZE_T) -1);
-#endif
 }
 
 bool
@@ -1658,6 +1667,7 @@ sc_screen_rebind(struct sc_screen *screen,
     if (screen->host_title_cb) {
         screen->host_title_cb(screen->host_userdata, p->window_title);
     }
+    ++screen->bind_seq;
     screen->waiting = false;
     return true;
 }

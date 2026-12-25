@@ -125,6 +125,21 @@ static void
 unescape_field(char *dst, size_t dst_size, const char *src, size_t src_len) {
     size_t i = 0, n = 0;
     while (i < src_len && n + 1 < dst_size) {
+        // Migrate old device placeholders when reading saved commands.
+        if (src[i] == '%' && dst_size - n > 5) {
+            size_t left = src_len - i;
+            if (left >= 16 && !strncasecmp(src + i, "%ANDROID_SERIAL%", 16)) {
+                i += 16;
+            } else if (left >= 15 && !strncasecmp(src + i, "%SCRCPY_SERIAL%", 15)) {
+                i += 15;
+            } else {
+                dst[n++] = src[i++];
+                continue;
+            }
+            memcpy(dst + n, "%dev%", 5);
+            n += 5;
+            continue;
+        }
         char ch = src[i++];
         if (ch == '\\' && i < src_len) {
             char next = src[i];
@@ -312,6 +327,31 @@ sc_adb_cmds_move(struct sc_custom_adb_cmd_list *list, size_t from, size_t to) {
 }
 
 bool
+sc_adb_cmds_reorder(struct sc_custom_adb_cmd_list *list, size_t from,
+                    size_t slot, enum sc_cmd_pin pin) {
+    if (!list || from >= list->count || slot > list->count || !valid_pin(pin)) {
+        return false;
+    }
+    if (list->items[from].pin == pin) {
+        // The saved list can interleave items from all three panel regions.
+        size_t first = slot < from ? slot : from + 1;
+        size_t end = slot < from ? from : slot;
+        while (first < end && list->items[first].pin != pin) {
+            ++first;
+        }
+        if (first >= end) {
+            return false;
+        }
+    }
+    size_t to = slot > from ? slot - 1 : slot;
+    if (!sc_adb_cmds_move(list, from, to)) {
+        return false;
+    }
+    list->items[to].pin = pin;
+    return true;
+}
+
+bool
 sc_adb_cmds_remove(struct sc_custom_adb_cmd_list *list, size_t index) {
     if (!list || index >= list->count) {
         return false;
@@ -447,6 +487,49 @@ sc_adb_cmds_serialize(const struct sc_custom_adb_cmd_list *list) {
         }
     }
     return buf.s;
+}
+
+char *
+sc_adb_cmds_add_device(const char *text) {
+    if (!*text) {
+        return strdup("");
+    }
+    struct sc_strbuf out;
+    if (!sc_strbuf_init(&out, strlen(text) + 1)) {
+        return NULL;
+    }
+    const char *rest = text;
+    for (const char *line = text; *line; ) {
+        const char *start = line + strspn(line, " \t");
+        size_t len = strcspn(start, " \t\r\n");
+        const char *end = start + len;
+        line = end + strcspn(end, "\r\n");
+        line += strspn(line, "\r\n");
+        if (len != 3 && len != 7) {
+            continue;
+        }
+        char exe[8] = {0};
+        memcpy(exe, start, len);
+        if (!str_ieq(exe, "adb") && !str_ieq(exe, "adb.exe")) {
+            continue;
+        }
+        // Leave existing global options (including device selectors) intact.
+        const char *arg = end + strspn(end, " \t");
+        if (!isalpha((unsigned char) *arg)) {
+            continue;
+        }
+        if (!sc_strbuf_append(&out, rest, end - rest)
+                || !sc_strbuf_append_str(&out, " -s %dev%")) {
+            free(out.s);
+            return NULL;
+        }
+        rest = end;
+    }
+    if (!sc_strbuf_append_str(&out, rest)) {
+        free(out.s);
+        return NULL;
+    }
+    return out.s;
 }
 
 void
@@ -662,6 +745,7 @@ sc_adb_cmds_save(const struct sc_custom_adb_cmd_list *list) {
 #ifndef SC_TEST
 
 struct cmd_job {
+    uint32_t window_id;
     char serial[128];
     char name[128];
     char command[4096];
@@ -783,7 +867,8 @@ build_child_env(const char *serial) {
 
     for (const wchar_t *p = env_src; *p; p += wcslen(p) + 1) {
         if (env_key_matches(p, L"ANDROID_SERIAL")
-                || env_key_matches(p, L"SCRCPY_SERIAL")) {
+                || env_key_matches(p, L"SCRCPY_SERIAL")
+                || env_key_matches(p, L"dev")) {
             continue;
         }
         if (env_key_matches(p, L"PATH") && *exe_dir) {
@@ -811,10 +896,7 @@ build_child_env(const char *serial) {
         }
     }
     if (wserial && *wserial) {
-        if (!wbuf_append(&out, &len, &cap, L"ANDROID_SERIAL=", 15)
-                || !wbuf_append(&out, &len, &cap, wserial, wcslen(wserial))
-                || !wbuf_append(&out, &len, &cap, L"\0", 1)
-                || !wbuf_append(&out, &len, &cap, L"SCRCPY_SERIAL=", 14)
+        if (!wbuf_append(&out, &len, &cap, L"dev=", 4)
                 || !wbuf_append(&out, &len, &cap, wserial, wcslen(wserial))
                 || !wbuf_append(&out, &len, &cap, L"\0", 1)) {
             goto fail;
@@ -1197,6 +1279,7 @@ cmd_thread_proc(LPVOID arg) {
         free(job);
         return 1;
     }
+    res->window_id = job->window_id;
     snprintf(res->name, sizeof(res->name), "%s", job->name);
     res->exit_code = -1;
 
@@ -1267,7 +1350,7 @@ reap_finished_locked(void) {
 }
 
 bool
-sc_adb_cmds_run_async(const char *serial, const char *name,
+sc_adb_cmds_run_async(uint32_t window_id, const char *serial, const char *name,
                       const char *command) {
     if (!name || !*name || !command || !*command) {
         return false;
@@ -1276,6 +1359,7 @@ sc_adb_cmds_run_async(const char *serial, const char *name,
     if (!job) {
         return false;
     }
+    job->window_id = window_id;
     if (serial && *serial) {
         snprintf(job->serial, sizeof(job->serial), "%s", serial);
     }

@@ -1,6 +1,7 @@
 #include "session.h"
 #include <assert.h>
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +46,7 @@
 
 struct sc_session {
     uint64_t generation;
+    uint32_t window_id;
     struct scrcpy_options options;
     char *serial;
     struct sc_server server;
@@ -125,7 +127,8 @@ struct sc_session {
 static void
 notify_session(struct sc_session *s, uint32_t legacy, uint32_t type) {
     if (s->generation) {
-        sc_push_event_with_data(type, (void *) (uintptr_t) s->generation);
+        sc_push_window_event_with_data(type, s->window_id,
+                                       (void *) (uintptr_t) s->generation);
     } else if (legacy) {
         sc_push_event(legacy);
     }
@@ -241,10 +244,12 @@ sc_timeout_on_timeout(struct sc_timeout *timeout, void *userdata) {
 // Generate a scrcpy id to differentiate multiple running scrcpy instances
 static uint32_t
 scrcpy_generate_scid(void) {
+    static atomic_uint_fast32_t scid_seq = 0;
     struct sc_rand rand;
     sc_rand_init(&rand);
+    uint32_t seq = atomic_fetch_add(&scid_seq, 1);
     // Only use 31 bits to avoid issues with signed values on the Java-side
-    return sc_rand_u32(&rand) & 0x7FFFFFFF;
+    return (sc_rand_u32(&rand) ^ (seq * 0x9E3779B1u)) & 0x7FFFFFFF;
 }
 
 static void
@@ -298,13 +303,14 @@ sc_init_video_hwdec(struct sc_hwdec *hwdec, enum sc_hwdec_mode mode,
 }
 
 struct sc_session *
-sc_session_create(uint64_t generation, const struct scrcpy_options *options,
-                  const char *serial) {
+sc_session_create(uint64_t generation, uint32_t window_id,
+                  const struct scrcpy_options *options, const char *serial) {
     struct sc_session *s = calloc(1, sizeof(*s));
     if (!s) {
         return NULL;
     }
     s->generation = generation;
+    s->window_id = window_id;
     // Other option strings are owned by main() for the process lifetime.
     s->options = *options;
     if (serial) {

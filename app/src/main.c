@@ -101,10 +101,39 @@ main_scrcpy(int argc, char *argv[]) {
                 goto end;
             }
             if (GetLastError() == ERROR_ALREADY_EXISTS) {
-                HWND hwnd = FindWindowW(SC_HOST_CLASS, NULL);
-                UINT msg = RegisterWindowMessageW(SC_ACTIVATE_MESSAGE);
-                if (msg) {
-                    PostMessageW(hwnd ? hwnd : HWND_BROADCAST, msg, 0, 0);
+                if (!args.tray.start_in_tray) {
+                    HWND hwnd = NULL;
+                    for (int attempt = 0; attempt < 20; ++attempt) {
+                        hwnd = FindWindowW(SC_TRAY_CLASS, NULL);
+                        if (!hwnd) {
+                            hwnd = FindWindowW(SC_HOST_CLASS, NULL);
+                        }
+                        if (hwnd) {
+                            break;
+                        }
+                        Sleep(25);
+                    }
+                    bool sent = false;
+                    if (hwnd) {
+                        const char *serial = args.opts.serial;
+                        COPYDATASTRUCT cds = {
+                            .dwData = SC_IPC_OPEN_WINDOW,
+                            .cbData = (serial && *serial)
+                                    ? (DWORD) (strlen(serial) + 1) : 0,
+                            .lpData = (serial && *serial) ? (void *) serial : NULL,
+                        };
+                        DWORD_PTR res = 0;
+                        sent = SendMessageTimeoutW(hwnd, WM_COPYDATA, 0,
+                                                   (LPARAM) &cds,
+                                                   SMTO_ABORTIFHUNG, 2000,
+                                                   &res) != 0;
+                    }
+                    if (!sent) {
+                        UINT msg = RegisterWindowMessageW(SC_ACTIVATE_MESSAGE);
+                        if (msg) {
+                            PostMessageW(hwnd ? hwnd : HWND_BROADCAST, msg, 0, 0);
+                        }
+                    }
                 }
                 CloseHandle(instance);
                 ret = SCRCPY_EXIT_SUCCESS;

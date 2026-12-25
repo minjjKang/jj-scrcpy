@@ -80,6 +80,8 @@ struct sc_screen {
     SDL_Texture *status_tex;
     SDL_Color status_bg;
     SDL_Window *window;
+    SDL_WindowID window_id;
+    uint32_t bind_seq;
     SDL_Renderer *renderer;
 #ifdef SC_DISPLAY_FORCE_OPENGL_CORE_PROFILE
     SDL_GLContext gl_context;

@@ -19,6 +19,11 @@ enum {
     SC_EVENT_UI_HIDE_TO_TRAY,
     SC_EVENT_UI_SHOW_FROM_TRAY,
     SC_EVENT_UI_EXIT,
+    SC_EVENT_UI_CLOSE_WINDOW,
+    SC_EVENT_UI_NEW_WINDOW,
+    SC_EVENT_UI_TRAY_SELECT_DEVICE,
+    SC_EVENT_UI_IPC_LAUNCH,
+    SC_EVENT_UI_RECONNECT_ALL,
     SC_EVENT_UI_CHECK_UPDATES,
     SC_EVENT_UI_INSTALL_UPDATE,
     SC_EVENT_UPDATE_CHECK_RESULT,
@@ -30,7 +35,7 @@ enum {
     SC_EVENT_UI_DELETE_ADB_CMD,
     SC_EVENT_UI_PIN_ADB_CMD,
     SC_EVENT_UI_ADD_ADB_SEP,
-    SC_EVENT_UI_MANAGE_ADB_CMDS,
+    SC_EVENT_UI_MOVE_ADB_CMD,
     SC_EVENT_UI_SETTINGS_CHANGED,
     SC_EVENT_UI_APPEARANCE_CHANGED,
     SC_EVENT_ADB_CMD_FINISHED,
@@ -55,6 +60,17 @@ sc_push_event_impl(uint32_t type, void *ptr, const char *name);
 
 #define sc_push_event(TYPE) sc_push_event_impl(TYPE, NULL, # TYPE)
 #define sc_push_event_with_data(TYPE, PTR) sc_push_event_impl(TYPE, PTR, # TYPE)
+
+bool
+sc_push_window_event_impl(uint32_t type, uint32_t window_id, int32_t code,
+                          void *ptr, const char *name);
+
+#define sc_push_window_event(TYPE, WIN_ID) \
+    sc_push_window_event_impl(TYPE, WIN_ID, 0, NULL, #TYPE)
+#define sc_push_window_event_with_data(TYPE, WIN_ID, PTR) \
+    sc_push_window_event_impl(TYPE, WIN_ID, 0, PTR, #TYPE)
+#define sc_push_window_event_ex(TYPE, WIN_ID, CODE, PTR) \
+    sc_push_window_event_impl(TYPE, WIN_ID, CODE, PTR, #TYPE)
 
 bool sc_dequeue_event(uint32_t type, SDL_Event *event);
 

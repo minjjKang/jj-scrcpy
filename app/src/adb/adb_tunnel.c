@@ -7,6 +7,51 @@
 #include "util/log.h"
 #include "util/net_intr.h"
 
+#ifdef _WIN32
+# include <windows.h>
+static SRWLOCK active_ports_lock = SRWLOCK_INIT;
+# define PORTS_LOCK() AcquireSRWLockExclusive(&active_ports_lock)
+# define PORTS_UNLOCK() ReleaseSRWLockExclusive(&active_ports_lock)
+#else
+# include <pthread.h>
+static pthread_mutex_t active_ports_lock = PTHREAD_MUTEX_INITIALIZER;
+# define PORTS_LOCK() pthread_mutex_lock(&active_ports_lock)
+# define PORTS_UNLOCK() pthread_mutex_unlock(&active_ports_lock)
+#endif
+
+static uint16_t active_ports[64];
+static size_t active_port_count;
+
+static bool
+reserve_port(uint16_t port) {
+    bool ok = false;
+    PORTS_LOCK();
+    for (size_t i = 0; i < active_port_count; ++i) {
+        if (active_ports[i] == port) {
+            goto done;
+        }
+    }
+    if (active_port_count < ARRAY_LEN(active_ports)) {
+        active_ports[active_port_count++] = port;
+        ok = true;
+    }
+done:
+    PORTS_UNLOCK();
+    return ok;
+}
+
+static void
+release_port(uint16_t port) {
+    PORTS_LOCK();
+    for (size_t i = 0; i < active_port_count; ++i) {
+        if (active_ports[i] == port) {
+            active_ports[i] = active_ports[--active_port_count];
+            break;
+        }
+    }
+    PORTS_UNLOCK();
+}
+
 static bool
 listen_on_port(struct sc_intr *intr, sc_socket socket, uint16_t port) {
     // The server may open up to 3 connections (video, audio and control), so
@@ -21,9 +66,20 @@ enable_tunnel_reverse_any_port(struct sc_adb_tunnel *tunnel,
                                struct sc_port_range port_range) {
     uint16_t port = port_range.first;
     for (;;) {
+        if (!reserve_port(port)) {
+            if (port < port_range.last) {
+                port++;
+                continue;
+            }
+            LOGE("Could not reserve any port in range %" PRIu16 ":%" PRIu16,
+                 port_range.first, port_range.last);
+            return false;
+        }
+
         if (!sc_adb_reverse(intr, serial, device_socket_name, port,
                             SC_ADB_NO_STDOUT)) {
             // the command itself failed, it will fail on any port
+            release_port(port);
             return false;
         }
 
@@ -46,6 +102,8 @@ enable_tunnel_reverse_any_port(struct sc_adb_tunnel *tunnel,
 
             net_close(server_socket);
         }
+
+        release_port(port);
 
         if (sc_intr_is_interrupted(intr)) {
             // Stop immediately
@@ -85,6 +143,16 @@ enable_tunnel_forward_any_port(struct sc_adb_tunnel *tunnel,
 
     uint16_t port = port_range.first;
     for (;;) {
+        if (!reserve_port(port)) {
+            if (port < port_range.last) {
+                port++;
+                continue;
+            }
+            LOGE("Could not reserve any port in range %" PRIu16 ":%" PRIu16,
+                 port_range.first, port_range.last);
+            return false;
+        }
+
         if (sc_adb_forward(intr, serial, port, device_socket_name,
                            SC_ADB_NO_STDOUT)) {
             // success
@@ -92,6 +160,8 @@ enable_tunnel_forward_any_port(struct sc_adb_tunnel *tunnel,
             tunnel->enabled = true;
             return true;
         }
+
+        release_port(port);
 
         if (sc_intr_is_interrupted(intr)) {
             // Stop immediately
@@ -168,6 +238,7 @@ sc_adb_tunnel_close(struct sc_adb_tunnel *tunnel, struct sc_intr *intr,
     }
 
     // Consider tunnel disabled even if the command failed
+    release_port(tunnel->local_port);
     tunnel->enabled = false;
 
     return ret;

@@ -87,6 +87,7 @@ if host_machine.system() == 'windows'
         'src/util/command.c',
         'src/adb/adb_tracker.c',
         'src/reconnect_fsm.c',
+        'src/multi_window.c',
         'src/session_retirement.c',
         'src/app_tray.c',
         'src/sys/win/win_host.c',
@@ -297,6 +298,14 @@ if get_option('tests') or get_option('buildtype') == 'debug'
             'tests/test_reconnect_fsm.c',
             'src/reconnect_fsm.c',
             'src/adb/adb_tracker.c',
+        ]],
+        ['test_multi_window', [
+            'tests/test_multi_window.c',
+            'src/multi_window.c',
+            'src/adb/adb_tracker.c',
+            'src/adb/adb_device.c',
+            'src/util/str.c',
+            'src/util/strbuf.c',
         ]],
         ['test_adb_tracker_parser', [
             'tests/test_adb_tracker_parser.c',
