@@ -32,83 +32,41 @@ test_semver(void) {
 }
 
 static void
-test_release_json(void) {
-    const char *json =
-        "{"
-        "  \"tag_name\": \"v1.2.0\","
-        "  \"html_url\": \"https://github.com/minjjKang/jj-scrcpy/releases/tag/v1.2.0\","
-        "  \"draft\": false,"
-        "  \"prerelease\": false,"
-        "  \"assets\": ["
-        "    {"
-        "      \"name\": \"jj-scrcpy-v1.2.0-win64-portable.zip\","
-        "      \"browser_download_url\": \"https://github.com/minjjKang/jj-scrcpy/releases/download/v1.2.0/jj-scrcpy-v1.2.0-win64-portable.zip\""
-        "    },"
-        "    {"
-        "      \"name\": \"jj-scrcpy-Setup-v1.2.0-win64.exe\","
-        "      \"browser_download_url\": \"https:\\/\\/github.com\\/minjjKang\\/jj-scrcpy\\/releases\\/download\\/v1.2.0\\/jj-scrcpy-Setup-v1.2.0-win64.exe\","
-        "      \"digest\": \"sha256:0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef\""
-        "    },"
-        "    {"
-        "      \"name\": \"SHA256SUMS.txt\","
-        "      \"browser_download_url\": \"https://github.com/minjjKang/jj-scrcpy/releases/download/v1.2.0/SHA256SUMS.txt\""
-        "    }"
-        "  ]"
-        "}";
+test_release_sums(void) {
+    const char *text =
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  jj-scrcpy-v1.2.0-win64-portable.zip\r\n"
+        "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef *jj-scrcpy-Setup-v1.2.0-win64.exe\r\n";
     struct sc_update_info info;
-    assert(sc_updater_parse_release_json(json, strlen(json), &info));
-    assert(strcmp(info.tag, "v1.2.0") == 0);
+    assert(sc_updater_parse_release_sums(text, &info));
     assert(strcmp(info.version, "1.2.0") == 0);
     assert(strcmp(info.installer_name,
                   "jj-scrcpy-Setup-v1.2.0-win64.exe") == 0);
     assert(strcmp(info.installer_url,
-                  "https://github.com/minjjKang/jj-scrcpy/releases/download/v1.2.0/jj-scrcpy-Setup-v1.2.0-win64.exe") == 0);
-    assert(strcmp(info.checksums_url,
-                  "https://github.com/minjjKang/jj-scrcpy/releases/download/v1.2.0/SHA256SUMS.txt") == 0);
+                  "https://github.com/" SCRCPY_TRAY_GITHUB_REPO "/releases/download/v1.2.0/jj-scrcpy-Setup-v1.2.0-win64.exe") == 0);
     assert(strcmp(info.expected_sha256,
                   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") == 0);
 
-    const char *draft =
-        "{\"tag_name\":\"v9.9.9\",\"draft\":true,\"prerelease\":false,"
-        "\"assets\":[{\"name\":\"jj-scrcpy-Setup-v9.9.9-win64.exe\","
-        "\"browser_download_url\":\"https://github.com/a/b\"}]}";
-    assert(!sc_updater_parse_release_json(draft, strlen(draft), &info));
-
-    const char *pre =
-        "{\"tag_name\":\"v9.9.9\",\"draft\":false,\"prerelease\":true,"
-        "\"assets\":[{\"name\":\"jj-scrcpy-Setup-v9.9.9-win64.exe\","
-        "\"browser_download_url\":\"https://github.com/a/b\"}]}";
-    assert(!sc_updater_parse_release_json(pre, strlen(pre), &info));
-
-    const char *no_exe =
-        "{\"tag_name\":\"v1.0.1\",\"draft\":false,\"prerelease\":false,"
-        "\"assets\":[{\"name\":\"SHA256SUMS.txt\","
-        "\"browser_download_url\":\"https://github.com/a/b\"}]}";
-    assert(!sc_updater_parse_release_json(no_exe, strlen(no_exe), &info));
-}
-
-static void
-test_sha256sums(void) {
-    const char *text =
-        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA  jj-scrcpy-v1.0.0-win64-portable.zip\r\n"
-        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *jj-scrcpy-Setup-v1.0.0-win64.exe\r\n"
-        "not-a-hash  broken.exe\n";
-    char hex[65];
-    assert(sc_updater_parse_sha256sums(
-        text, "jj-scrcpy-Setup-v1.0.0-win64.exe", hex));
-    assert(strcmp(hex,
-        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") == 0);
-    assert(sc_updater_parse_sha256sums(
-        text, "jj-scrcpy-v1.0.0-win64-portable.zip", hex));
-    assert(strcmp(hex,
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == 0);
-    assert(!sc_updater_parse_sha256sums(text, "missing.exe", hex));
-    assert(!sc_updater_parse_sha256sums(text, "broken.exe", hex));
+    const char *entry =
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  jj-scrcpy-Setup-v1.0.4-win64.exe\n";
+    assert(sc_updater_parse_release_sums(entry, &info));
+    char buf[256];
+    snprintf(buf, sizeof(buf), "%s%s", entry, entry);
+    assert(!sc_updater_parse_release_sums(buf, &info));
+    strcpy(buf, entry);
+    buf[0] = 'z';
+    assert(!sc_updater_parse_release_sums(buf, &info));
+    assert(!sc_updater_parse_release_sums("<html>Forbidden</html>", &info));
+    const char *invalid[] = {"1.2", "v1.2.3", "1.2.3-rc", "../1.2.3", "1.2.3?x"};
+    for (size_t i = 0; i < ARRAY_LEN(invalid); ++i) {
+        snprintf(buf, sizeof(buf), "%.64s  jj-scrcpy-Setup-v%s-win64.exe",
+                 entry, invalid[i]);
+        assert(!sc_updater_parse_release_sums(buf, &info));
+    }
 }
 
 static void
 test_url_allowlist(void) {
-    assert(sc_updater_url_allowed("https://api.github.com/repos/minjjKang/jj-scrcpy/releases/latest"));
+    assert(sc_updater_url_allowed("https://github.com/minjjKang/jj-scrcpy/releases/latest/download/SHA256SUMS.txt"));
     assert(sc_updater_url_allowed("https://github.com/minjjKang/jj-scrcpy/releases/download/v1.0.0/a.exe"));
     assert(sc_updater_url_allowed("https://objects.githubusercontent.com/file"));
     assert(sc_updater_url_allowed("https://release-assets.githubusercontent.com/file"));
@@ -159,8 +117,7 @@ main(int argc, char *argv[]) {
     (void) argc;
     (void) argv;
     test_semver();
-    test_release_json();
-    test_sha256sums();
+    test_release_sums();
     test_url_allowlist();
 #ifdef _WIN32
     test_sha256_file();

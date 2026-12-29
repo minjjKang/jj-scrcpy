@@ -16,11 +16,8 @@ struct sc_semver {
 
 struct sc_update_info {
     char version[32];
-    char tag[36];
-    char html_url[256];
     char installer_name[128];
     char installer_url[512];
-    char checksums_url[512];
     char expected_sha256[65];
 };
 
@@ -47,12 +44,7 @@ int
 sc_semver_compare(const struct sc_semver *a, const struct sc_semver *b);
 
 bool
-sc_updater_parse_release_json(const char *json, size_t len,
-                              struct sc_update_info *out);
-
-bool
-sc_updater_parse_sha256sums(const char *text, const char *filename,
-                            char out_hex[65]);
+sc_updater_parse_release_sums(const char *text, struct sc_update_info *out);
 
 bool
 sc_updater_url_allowed(const char *url);

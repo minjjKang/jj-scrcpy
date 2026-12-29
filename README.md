@@ -57,6 +57,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1 -Relea
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\package-installer.ps1 -Version 1.0.0
 ```
 
+When publishing a stable release, tag it `vX.Y.Z` and attach the generated `SHA256SUMS.txt` alongside the installer and ZIP. The updater reads the installer version and SHA-256 hash directly from this file without calling the GitHub API.
+
 ## Attribution & License
 
 - Based on [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) v5.2 (Apache-2.0 License).
