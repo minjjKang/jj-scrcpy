@@ -105,6 +105,7 @@ struct sc_win_host {
     struct sc_terminal *terminal;
     uint32_t id;
     HWND hwnd, bar_hwnd, canvas_hwnd, combo_hwnd, tooltip_hwnd;
+    HWND minimize, maximize, close_btn;
     HWND refresh_hwnd, new_win_hwnd, toggle_hwnd, statusbar_hwnd;
     HWND panel_hwnd, panel_mid_hwnd, panel_title_hwnd, panel_empty_hwnd, add_hwnd;
     struct cmd_ui_item *cmd_items;
@@ -125,6 +126,7 @@ struct sc_win_host {
     UINT activate, shutdown_msg;
     struct sc_fluent_theme theme;
     enum sc_fsm_state connection;
+    bool borderless;
     bool fullscreen;
     bool lock_aspect;
     int content_w, content_h;
@@ -428,16 +430,29 @@ layout(struct sc_win_host *h) {
     int sb_h = active_statusbar_height(h);
     int panel_w = MIN(active_panel_width(h), MAX(0, w - px(h, 120)));
     if (bar) {
-        int pad = px(h, 12);
-        int gap = px(h, 6);
-        int button = px(h, 32);
+        bool compact = w < px(h, 500);
+        int pad = px(h, compact ? 6 : 12);
+        int gap = px(h, compact ? 2 : 6);
+        int button = px(h, w < px(h, 360) ? 26 : 32);
         int y = (bar - button) / 2;
-        int toggle_x = w - pad - button;
+        int right = w;
+        MoveWindow(h->bar_hwnd, 0, 0, w, bar, TRUE);
+        if (!h->borderless) {
+            int cap = px(h, compact ? 32 : 46);
+            int top = IsZoomed(h->hwnd) ? 0 : px(h, 5);
+            right -= 3 * cap;
+            MoveWindow(h->minimize, right, top, cap, bar - top - 1, TRUE);
+            MoveWindow(h->maximize, right + cap, top, cap, bar - top - 1, TRUE);
+            MoveWindow(h->close_btn, right + 2 * cap, top, cap, bar - top - 1, TRUE);
+        }
+        int toggle_x = right - pad - button;
         int terminal_x = toggle_x - button - gap;
-        int new_win_x = terminal_x - button - px(h, 17);
+        // Reserve a drag target between device actions and panel switches.
+        int group = MIN(terminal_x - px(h, compact ? 24 : 40),
+                        pad + px(h, 320) + 2 * (button + gap));
+        int new_win_x = group - button;
         int refresh_x = new_win_x - button - gap;
         int combo = MAX(1, refresh_x - gap - pad);
-        MoveWindow(h->bar_hwnd, 0, 0, w, bar, TRUE);
         MoveWindow(h->combo_hwnd, pad, y, combo, px(h, 300), TRUE);
         MoveWindow(h->refresh_hwnd, refresh_x, y, button, button, TRUE);
         MoveWindow(h->new_win_hwnd, new_win_x, y, button, button, TRUE);
@@ -488,6 +503,7 @@ set_dpi(struct sc_win_host *h, UINT dpi) {
     sc_fluent_set_dpi(&h->theme, dpi);
     SendMessageW(h->combo_hwnd, WM_SETFONT, (WPARAM) h->theme.body, FALSE);
     size_combo(h->combo_hwnd, dpi);
+    SendMessageW(h->combo_hwnd, CB_SETDROPPEDWIDTH, px(h, 360), 0);
     SendMessageW(h->panel_title_hwnd, WM_SETFONT, (WPARAM) h->theme.heading, FALSE);
     sc_fluent_destroy_fonts(&old);
     layout(h);
@@ -581,6 +597,10 @@ paint_combo(HWND hwnd, HDC dc, const struct sc_fluent_theme *t) {
                         focused ? c->accent : c->stroke);
 
     int inset = MulDiv(32, t->dpi, 96);
+    if (!GetDlgCtrlID(hwnd) && rc.right < MulDiv(115, t->dpi, 96)) {
+        sc_fluent_text(dc, t->icon, c->text, rc, L"\ue8ea", DT_CENTER);
+        return;
+    }
     RECT icon = rc;
     icon.left = rc.right - inset;
     sc_fluent_text(dc, t->small_icon, c->secondary, icon, L"\ue70d", DT_CENTER);
@@ -755,6 +775,26 @@ draw_host_control(struct sc_win_host *h, const DRAWITEMSTRUCT *di) {
         draw_list_item(&h->theme, di);
     } else {
         HWND btn = di->hwndItem;
+        if (btn == h->minimize || btn == h->maximize || btn == h->close_btn) {
+            const struct sc_fluent_colors *c = &h->theme.colors;
+            bool down = di->itemState & ODS_SELECTED;
+            bool hot = is_hot(btn) || down;
+            bool close_hot = hot && btn == h->close_btn && !c->high_contrast;
+            COLORREF bg = close_hot ? (down ? RGB(180, 20, 30) : RGB(196, 43, 28))
+                        : down ? c->pressed : hot ? c->hover : c->background;
+            const wchar_t *glyph = btn == h->minimize ? L"\ue921"
+                                 : btn == h->close_btn ? L"\ue8bb"
+                                 : IsZoomed(h->hwnd) ? L"\ue923" : L"\ue922";
+            FillRect(di->hDC, &di->rcItem, sc_fluent_brush(di->hDC, bg));
+            RECT icon = di->rcItem;
+            if (!IsZoomed(h->hwnd)) {
+                icon.bottom -= px(h, 5);
+            }
+            sc_fluent_text(di->hDC, h->theme.small_icon,
+                           close_hot ? RGB(255, 255, 255) : c->text,
+                           icon, glyph, DT_CENTER);
+            return TRUE;
+        }
         const wchar_t *glyph = btn == h->refresh_hwnd ? L"\ue72c"
                              : btn == h->new_win_hwnd ? L"\ue8a7"
                              : btn == h->terminal_toggle ? L"\ue756"
@@ -774,8 +814,18 @@ bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
     switch (msg) {
+        case WM_NCHITTEST:
+            return h->borderless ? HTCLIENT : HTTRANSPARENT;
         case WM_COMMAND:
-            if ((HWND) lp == h->combo_hwnd) {
+            if (lp && ((HWND) lp == h->minimize || (HWND) lp == h->maximize
+                    || (HWND) lp == h->close_btn)) {
+                if (HIWORD(wp) == BN_CLICKED) {
+                    UINT cmd = (HWND) lp == h->minimize ? SC_MINIMIZE
+                             : (HWND) lp == h->close_btn ? SC_CLOSE
+                             : IsZoomed(h->hwnd) ? SC_RESTORE : SC_MAXIMIZE;
+                    PostMessageW(h->hwnd, WM_SYSCOMMAND, cmd, 0);
+                }
+            } else if ((HWND) lp == h->combo_hwnd) {
                 if (HIWORD(wp) == CBN_SELENDOK) {
                     select_device(h, SendMessageW(h->combo_hwnd, CB_GETCURSEL, 0, 0));
                     SetFocus(h->canvas_hwnd);
@@ -806,9 +856,14 @@ bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             RECT rc;
             GetClientRect(hwnd, &rc);
             FillRect(dc, &rc, sc_fluent_brush(dc, h->theme.colors.background));
-            int x = rc.right - px(h, 90);
-            RECT divider = {x, px(h, 16), x + 1, rc.bottom - px(h, 16)};
-            FillRect(dc, &divider, sc_fluent_brush(dc, h->theme.colors.stroke));
+            if (h->minimize) {
+                RECT cap;
+                GetWindowRect(h->minimize, &cap);
+                MapWindowPoints(NULL, hwnd, (POINT *) &cap, 2);
+                RECT divider = {cap.left - 1, px(h, 16), cap.left,
+                                rc.bottom - px(h, 16)};
+                FillRect(dc, &divider, sc_fluent_brush(dc, h->theme.colors.stroke));
+            }
             rc.top = rc.bottom - 1;
             SetDCBrushColor(dc, h->theme.colors.stroke);
             FillRect(dc, &rc, GetStockObject(DC_BRUSH));
@@ -1526,6 +1581,34 @@ host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (!h) {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
+    if (!h->borderless && !h->fullscreen) {
+        if (msg == WM_NCCALCSIZE && wp) {
+            // Retain the system borders, including the maximized frame inset.
+            RECT *r = &((NCCALCSIZE_PARAMS *) lp)->rgrc[0];
+            LONG top = r->top;
+            LONG left = r->left;
+            DefWindowProcW(hwnd, msg, wp, lp);
+            r->top = top + (IsZoomed(hwnd) ? r->left - left : 0);
+            return 0;
+        }
+        if (msg == WM_NCHITTEST) {
+            POINT pt = mouse_point(lp);
+            ScreenToClient(hwnd, &pt);
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            if (PtInRect(&rc, pt)) {
+                if (!IsZoomed(hwnd) && pt.y < px(h, 5)) {
+                    return pt.x < px(h, 12) ? HTTOPLEFT
+                         : pt.x >= rc.right - px(h, 12) ? HTTOPRIGHT : HTTOP;
+                }
+                if (pt.y < px(h, BAR_HEIGHT_DIP)
+                        && ChildWindowFromPoint(h->bar_hwnd, pt) == h->bar_hwnd) {
+                    return HTCAPTION;
+                }
+                return HTCLIENT;
+            }
+        }
+    }
     if (msg == h->activate) {
         sc_push_event_with_data(SC_EVENT_UI_IPC_LAUNCH, NULL);
         return 0;
@@ -1668,6 +1751,10 @@ host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_SIZE:
+            if (h->maximize && wp != SIZE_MINIMIZED) {
+                SetWindowTextW(h->maximize, IsZoomed(hwnd) ? L"Restore" : L"Maximize");
+                InvalidateRect(h->maximize, NULL, FALSE);
+            }
             layout(h);
             return 0;
     }
@@ -2581,6 +2668,7 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
     h->shutdown_msg = RegisterWindowMessageW(SC_SHUTDOWN_MESSAGE);
     h->initial_x = anchor_rect ? SC_WINDOW_POSITION_UNDEFINED : options->window_x;
     h->initial_y = anchor_rect ? SC_WINDOW_POSITION_UNDEFINED : options->window_y;
+    h->borderless = options->window_borderless;
     h->lock_aspect = options->window_aspect_ratio_lock;
     DWORD style = options->window_borderless ? WS_POPUP : WS_OVERLAPPEDWINDOW;
     h->hwnd = CreateWindowExW(options->always_on_top ? WS_EX_TOPMOST : 0,
@@ -2671,6 +2759,19 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
     h->toggle_hwnd = CreateWindowExW(0, WC_BUTTON,
         h->panel_expanded ? L"Hide commands" : L"Show commands",
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
+    if (!h->borderless) {
+        HWND *buttons[] = {&h->minimize, &h->maximize, &h->close_btn};
+        const wchar_t *labels[] = {L"Minimize", L"Maximize", L"Close"};
+        for (size_t i = 0; i < ARRAY_LEN(buttons); ++i) {
+            HWND btn = CreateWindowExW(0, WC_BUTTON, labels[i], child | BS_OWNERDRAW,
+                                      0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
+            if (!btn) {
+                goto fail;
+            }
+            *buttons[i] = btn;
+            track_control(btn, NULL);
+        }
+    }
     h->add_hwnd = CreateWindowExW(0, WC_BUTTON, L"Add command",
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->panel_hwnd, NULL, instance, NULL);
     h->panel_title_hwnd = CreateWindowExW(0, WC_STATIC, L"Commands",
@@ -2702,6 +2803,8 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
     track_control(h->add_hwnd, NULL);
     track_control(h->panel_empty_hwnd, NULL);
     set_dpi(h, h->theme.dpi);
+    SetWindowPos(h->hwnd, NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE
+                 | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     h->tooltip_hwnd = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASS, NULL,
         WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
         CW_USEDEFAULT, CW_USEDEFAULT, h->hwnd, NULL, instance, NULL);
