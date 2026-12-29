@@ -58,7 +58,6 @@ enum {
 enum {
     IDC_CMD_NAME = 3002,
     IDC_CMD_TEXT,
-    IDC_CMD_PIN,
     IDC_CMD_BTN_SAVE,
     IDC_CMD_BTN_CLOSE,
     IDC_CMD_BTN_DEVICE,
@@ -68,6 +67,7 @@ struct cmd_ui_item {
     HWND hwnd;
     enum sc_cmd_kind kind;
     enum sc_cmd_pin pin;
+    unsigned options;
     int top, bottom; // client coordinates of the containing panel
 };
 
@@ -114,6 +114,7 @@ struct sc_win_host {
     bool panel_expanded, terminal_expanded;
     HWND root_toggle;
     bool auto_root;
+    bool online, rooted;
     HWND terminal_toggle;
     int panel_width, terminal_height;
     RECT panel_edge, terminal_edge;
@@ -1363,6 +1364,12 @@ show_panel_context_menu(struct sc_win_host *h, HWND target_hwnd, LPARAM lp,
     } else {
         pt.x = (short) LOWORD(lp);
         pt.y = (short) HIWORD(lp);
+        // Disabled buttons receive right-clicks through their parent.
+        if (idx < 0 && target_hwnd) {
+            POINT local = pt;
+            ScreenToClient(target_hwnd, &local);
+            idx = find_cmd_item_index(h, ChildWindowFromPoint(target_hwnd, local));
+        }
     }
 
     HMENU menu = CreatePopupMenu();
@@ -1376,7 +1383,9 @@ show_panel_context_menu(struct sc_win_host *h, HWND target_hwnd, LPARAM lp,
                      : (item_pin == SC_CMD_PIN_BOTTOM) ? CTX_PIN_BOT
                      : CTX_PIN_NONE;
         if (h->cmd_items[idx].kind == SC_CMD_KIND_COMMAND) {
-            AppendMenuW(menu, MF_STRING, CTX_RUN, L"Run");
+            UINT state = IsWindowEnabled(h->cmd_items[idx].hwnd)
+                       ? MF_ENABLED : MF_GRAYED;
+            AppendMenuW(menu, MF_STRING | state, CTX_RUN, L"Run");
             AppendMenuW(menu, MF_STRING, CTX_EDIT, L"Edit...");
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
             AppendMenuW(menu, MF_STRING, CTX_PIN_TOP, L"Pin to Top");
@@ -2102,6 +2111,11 @@ sc_win_host_set_commands(struct sc_win_host *h,
                 items[created].hwnd = ctrl;
                 items[created].kind = c->kind;
                 items[created].pin = c->pin;
+                items[created].options = c->options;
+                if (c->kind == SC_CMD_KIND_COMMAND) {
+                    EnableWindow(ctrl, sc_adb_cmd_enabled(c->options, h->online,
+                                                          h->rooted));
+                }
                 ++created;
             }
             h->cmd_items = items;
@@ -2111,13 +2125,24 @@ sc_win_host_set_commands(struct sc_win_host *h,
     layout_panel_contents(h);
 }
 
+static const struct {
+    unsigned flag;
+    const wchar_t *label;
+} cmd_options[] = {
+    {SC_CMD_DEVICE_REQUIRED, L"Device required"},
+    {SC_CMD_ROOT_REQUIRED, L"Root required"},
+    {SC_CMD_DOUBLE_CHECK, L"Double check"},
+};
+
 struct cmd_dlg_state {
+    enum sc_cmd_pin default_pin;
+    HWND checks[ARRAY_LEN(cmd_options)];
     struct sc_custom_adb_cmd_list *cmds;
     int index; // -1 for a new command
     HWND target, lbl_target;
-    HWND name_hwnd, text_hwnd, pin_hwnd, btn_device;
+    HWND name_hwnd, text_hwnd, btn_device;
     struct sc_fluent_theme theme;
-    HWND lbl_name, lbl_pin, lbl_cmd, hint;
+    HWND lbl_name, lbl_cmd, hint;
     bool modified;
     bool done;
 };
@@ -2170,28 +2195,6 @@ set_edit_utf8(HWND hwnd, const char *text, bool multiline) {
     }
 }
 
-static enum sc_cmd_pin
-dlg_selected_pin(struct cmd_dlg_state *st) {
-    LRESULT p = SendMessageW(st->pin_hwnd, CB_GETCURSEL, 0, 0);
-    if (p == 1) {
-        return SC_CMD_PIN_TOP;
-    }
-    if (p == 2) {
-        return SC_CMD_PIN_BOTTOM;
-    }
-    return SC_CMD_PIN_NONE;
-}
-
-static int
-pin_to_combo_idx(enum sc_cmd_pin pin) {
-    if (pin == SC_CMD_PIN_TOP) {
-        return 1;
-    }
-    if (pin == SC_CMD_PIN_BOTTOM) {
-        return 2;
-    }
-    return 0;
-}
 
 static bool
 dlg_validate_inputs(HWND dlg, const char *name, const char *cmd) {
@@ -2239,7 +2242,6 @@ dlg_layout(HWND dlg, struct cmd_dlg_state *st, UINT dpi) {
         SendMessageW(child, WM_SETFONT, (WPARAM) font, FALSE);
     }
     sc_fluent_destroy_fonts(&old);
-    size_combo(st->pin_hwnd, dpi);
     size_combo(st->target, dpi);
 
     RECT cr;
@@ -2251,20 +2253,23 @@ dlg_layout(HWND dlg, struct cmd_dlg_state *st, UINT dpi) {
     int label = MulDiv(24, dpi, 96);
     int right = cr.right - pad;
     int y = pad;
-    int pin_w = MIN(MulDiv(156, dpi, 96), (right - pad - 4 * gap) / 3);
-    int name_w = right - 2 * pin_w - 4 * gap - pad;
-    int target_x = right - 2 * pin_w - gap;
-    MoveWindow(st->lbl_target, target_x, y, pin_w, label, TRUE);
+    int target_w = MIN(MulDiv(156, dpi, 96), (right - pad) / 2);
+    int target_x = right - target_w;
+    int name_w = target_x - pad - 2 * gap;
+    MoveWindow(st->lbl_target, target_x, y, target_w, label, TRUE);
     MoveWindow(st->lbl_name, pad, y, name_w, label, TRUE);
-    MoveWindow(st->lbl_pin, right - pin_w, y, pin_w, label, TRUE);
     y += label + gap / 2;
     int edit_pad = MulDiv(6, dpi, 96);
     MoveWindow(st->name_hwnd, pad, y + edit_pad, name_w, btn - edit_pad * 2, TRUE);
-    MoveWindow(st->target, target_x, y, pin_w, btn * 5, TRUE);
-    MoveWindow(st->pin_hwnd, right - pin_w, y, pin_w, btn * 5, TRUE);
-    y += btn + gap * 2;
+    MoveWindow(st->target, target_x, y, target_w, btn * 5, TRUE);
+    y += btn + gap;
+    int check_w = (right - pad) / (int) ARRAY_LEN(st->checks);
+    for (size_t i = 0; i < ARRAY_LEN(st->checks); ++i) {
+        MoveWindow(st->checks[i], pad + (int) i * check_w, y, check_w, label, TRUE);
+    }
+    y += label + gap;
     MoveWindow(st->lbl_cmd, pad, y, name_w, btn, TRUE);
-    MoveWindow(st->btn_device, right - pin_w, y, pin_w, btn, TRUE);
+    MoveWindow(st->btn_device, right - target_w, y, target_w, btn, TRUE);
     y += btn + gap;
     int btn_y = cr.bottom - pad - btn;
     ShowWindow(st->hint, compact ? SW_HIDE : SW_SHOW);
@@ -2380,16 +2385,23 @@ cmd_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 char *name = get_edit_utf8(st->name_hwnd);
                 char *cmd = get_edit_utf8(st->text_hwnd);
                 if (dlg_validate_inputs(hwnd, name, cmd)) {
-                    enum sc_cmd_pin pin = dlg_selected_pin(st);
                     if (st->index < 0) {
-                        st->modified = sc_adb_cmds_add_ex(st->cmds, name, cmd, pin);
+                        st->modified = sc_adb_cmds_add_ex(st->cmds, name, cmd,
+                                                         st->default_pin);
                     } else if (sc_adb_cmds_update(st->cmds, st->index, name, cmd)) {
-                        sc_adb_cmds_set_pin(st->cmds, st->index, pin);
                         st->modified = true;
                     }
                     if (st->modified) {
                         size_t i = st->index < 0 ? st->cmds->count - 1
                                                 : (size_t) st->index;
+                        unsigned options = 0;
+                        for (size_t j = 0; j < ARRAY_LEN(st->checks); ++j) {
+                            if (SendMessageW(st->checks[j], BM_GETCHECK, 0, 0)
+                                    == BST_CHECKED) {
+                                options |= cmd_options[j].flag;
+                            }
+                        }
+                        st->cmds->items[i].options = options;
                         st->cmds->items[i].target =
                             SendMessageW(st->target, CB_GETCURSEL, 0, 0);
                         st->done = true;
@@ -2436,7 +2448,7 @@ sc_win_host_edit_command(struct sc_win_host *h,
 
     RECT work = monitor_rect(h->hwnd, false);
     int dw = MIN(px(h, 572), work.right - work.left);
-    int dh = MIN(px(h, 404), work.bottom - work.top);
+    int dh = MIN(px(h, 428), work.bottom - work.top);
     RECT owner_rc;
     GetWindowRect(h->hwnd, &owner_rc);
     int x = owner_rc.left + ((owner_rc.right - owner_rc.left) - dw) / 2;
@@ -2455,6 +2467,7 @@ sc_win_host_edit_command(struct sc_win_host *h,
 
     struct cmd_dlg_state st = {
         .cmds = cmds,
+        .default_pin = default_pin,
         .index = index,
     };
     SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR) &st);
@@ -2476,17 +2489,17 @@ sc_win_host_edit_command(struct sc_win_host *h,
     SendMessageW(st.target, CB_ADDSTRING, 0, (LPARAM) L"Serial");
     SendMessageW(st.target, CB_SETCURSEL,
                  index < 0 ? SC_TARGET_CMD : cmds->items[index].target, 0);
-    st.lbl_pin = CreateWindowExW(0, WC_STATIC, L"Position", child,
-        0, 0, 1, 1, dlg, NULL, inst, NULL);
     st.name_hwnd = CreateWindowExW(0, WC_EDIT, NULL, input | ES_AUTOHSCROLL,
         0, 0, 1, 1, dlg, (HMENU) (INT_PTR) IDC_CMD_NAME, inst, NULL);
-    st.pin_hwnd = CreateWindowExW(0, WC_COMBOBOX, NULL,
-        input | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-        0, 0, 1, 1, dlg, (HMENU) (INT_PTR) IDC_CMD_PIN, inst, NULL);
-    track_control(st.pin_hwnd, &st.theme);
-    SendMessageW(st.pin_hwnd, CB_ADDSTRING, 0, (LPARAM) L"Scrollable");
-    SendMessageW(st.pin_hwnd, CB_ADDSTRING, 0, (LPARAM) L"Pin to top");
-    SendMessageW(st.pin_hwnd, CB_ADDSTRING, 0, (LPARAM) L"Pin to bottom");
+    for (size_t i = 0; i < ARRAY_LEN(cmd_options); ++i) {
+        HWND check = CreateWindowExW(0, WC_BUTTON, cmd_options[i].label,
+            input | BS_AUTOCHECKBOX, 0, 0, 1, 1, dlg, NULL, inst, NULL);
+        st.checks[i] = check;
+        SetWindowTheme(check, L"", L"");
+        if (index >= 0 && (cmds->items[index].options & cmd_options[i].flag)) {
+            SendMessageW(check, BM_SETCHECK, BST_CHECKED, 0);
+        }
+    }
 
     st.lbl_cmd = CreateWindowExW(0, WC_STATIC, L"Command", child,
         0, 0, 1, 1, dlg, NULL, inst, NULL);
@@ -2519,9 +2532,7 @@ sc_win_host_edit_command(struct sc_win_host *h,
         const struct sc_custom_adb_cmd *item = &cmds->items[index];
         set_edit_utf8(st.name_hwnd, item->name, false);
         set_edit_utf8(st.text_hwnd, item->command, true);
-        default_pin = item->pin;
     }
-    SendMessageW(st.pin_hwnd, CB_SETCURSEL, pin_to_combo_idx(default_pin), 0);
     EnableWindow(h->hwnd, FALSE);
     ShowWindow(dlg, SW_SHOW);
     SetFocus(st.name_hwnd);
@@ -2798,6 +2809,17 @@ add_item(struct sc_win_host *h, const char *serial, const char *model,
 void
 sc_win_host_update(struct sc_win_host *h, const struct sc_adb_device_list *list,
                    const struct sc_reconnect_fsm *fsm) {
+    if (h->online != fsm->online || h->rooted != fsm->rooted) {
+        h->online = fsm->online;
+        h->rooted = fsm->rooted;
+        for (size_t i = 0; i < h->cmd_count; ++i) {
+            struct cmd_ui_item *item = &h->cmd_items[i];
+            if (item->kind == SC_CMD_KIND_COMMAND) {
+                EnableWindow(item->hwnd, sc_adb_cmd_enabled(item->options,
+                                                           h->online, h->rooted));
+            }
+        }
+    }
     sc_terminal_device(h->terminal, fsm->online ? fsm->target_serial : "");
     if (strcmp(h->target, fsm->target_serial)) {
         strcpy(h->target, fsm->target_serial);

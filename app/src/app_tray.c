@@ -178,8 +178,24 @@ run_custom_command(struct sc_tray_app *app, struct sc_tray_window *w,
         return;
     }
     const struct sc_custom_adb_cmd *cmd = &app->adb_cmds.items[index];
-    if (cmd->kind == SC_CMD_KIND_SEPARATOR) {
+    if (cmd->kind == SC_CMD_KIND_SEPARATOR
+            || !sc_adb_cmd_enabled(cmd->options, w->fsm.online, w->fsm.rooted)) {
         return;
+    }
+    if (cmd->options & SC_CMD_DOUBLE_CHECK) {
+        char prompt[320];
+        snprintf(prompt, sizeof(prompt), "Run command '%s'?", cmd->name);
+        wchar_t *wide = sc_str_to_wchars(prompt);
+        if (!wide) {
+            return;
+        }
+        int answer = MessageBoxW(sc_win_host_get_hwnd(w->host), wide,
+                                 L"Confirm Command",
+                                 MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+        free(wide);
+        if (answer != IDYES) {
+            return;
+        }
     }
     const char *serial = (w->fsm.online && *w->fsm.target_serial)
                        ? w->fsm.target_serial : NULL;
@@ -729,12 +745,15 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
             }
             break;
         }
+        case SC_EVENT_SESSION_ROOT_VERIFIED:
         case SC_EVENT_SESSION_ROOTING:
         case SC_EVENT_SESSION_ROOT_FAILED: {
             struct sc_tray_window *w = find_window_by_id(app, win_id);
             if (w && w->fsm.state == SC_FSM_CONNECTING
                     && gen == w->fsm.active_generation) {
-                if (event->type == SC_EVENT_SESSION_ROOTING) {
+                if (event->type == SC_EVENT_SESSION_ROOT_VERIFIED) {
+                    w->fsm.rooted = true;
+                } else if (event->type == SC_EVENT_SESSION_ROOTING) {
                     w->fsm.rooting = true;
                     update_waiting_view(w);
                 } else {

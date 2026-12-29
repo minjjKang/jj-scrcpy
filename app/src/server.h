@@ -109,6 +109,7 @@ struct sc_server {
 };
 
 struct sc_server_callbacks {
+    void (*on_root_verified)(struct sc_server *server, void *userdata);
     void (*on_rooting)(struct sc_server *server, void *userdata);
 
     /**

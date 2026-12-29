@@ -226,6 +226,31 @@ test_panel_reorder(void) {
 }
 
 static void
+test_options(void) {
+    for (unsigned flags = 0; flags < 8; ++flags) {
+        struct sc_custom_adb_cmd_list list = {0};
+        assert(sc_adb_cmds_add_ex(&list, "a", "echo a", SC_CMD_PIN_TOP));
+        list.items[0].options = flags;
+        list.items[0].target = SC_TARGET_POWERSHELL;
+        assert(sc_adb_cmds_update(&list, 0, "b", "echo b"));
+        char *data = sc_adb_cmds_serialize(&list);
+        sc_adb_cmds_destroy(&list);
+        assert(data && sc_adb_cmds_parse(data, &list));
+        assert(list.count == 1 && list.items[0].options == flags);
+        assert(list.items[0].pin == SC_CMD_PIN_TOP);
+        assert(list.items[0].target == SC_TARGET_POWERSHELL);
+        free(data);
+        sc_adb_cmds_destroy(&list);
+    }
+    assert(sc_adb_cmd_enabled(SC_CMD_DOUBLE_CHECK, false, false));
+    assert(!sc_adb_cmd_enabled(SC_CMD_DEVICE_REQUIRED, false, false));
+    assert(sc_adb_cmd_enabled(SC_CMD_DEVICE_REQUIRED, true, false));
+    assert(!sc_adb_cmd_enabled(SC_CMD_ROOT_REQUIRED, false, true));
+    assert(!sc_adb_cmd_enabled(SC_CMD_ROOT_REQUIRED, true, false));
+    assert(sc_adb_cmd_enabled(SC_CMD_ROOT_REQUIRED, true, true));
+}
+
+static void
 test_targets(void) {
     struct sc_custom_adb_cmd_list list;
     assert(sc_adb_cmds_parse("old\techo hello\n@cmd:ps:top\tps\t$env:dev\n"
@@ -233,6 +258,7 @@ test_targets(void) {
                              "@cmd:unknown:top\tbad\tignored\n", &list));
     assert(list.count == 3);
     assert(list.items[0].target == SC_TARGET_CMD);
+    assert(!list.items[0].options && !list.items[1].options);
     char *data = sc_adb_cmds_serialize(&list);
     sc_adb_cmds_destroy(&list);
     assert(data && sc_adb_cmds_parse(data, &list));
@@ -250,6 +276,7 @@ main(int argc, char *argv[]) {
     (void) argv;
     test_parse_serialize_multiline();
     test_targets();
+    test_options();
     test_add_device();
     test_direct_adb_fast_path();
     test_separators_and_pins();

@@ -25,12 +25,22 @@ enum sc_cmd_pin {
     SC_CMD_PIN_BOTTOM = 2,
 };
 
+enum sc_cmd_option {
+    SC_CMD_DEVICE_REQUIRED = 1,
+    SC_CMD_ROOT_REQUIRED = 2,
+    SC_CMD_DOUBLE_CHECK = 4,
+};
+
+bool
+sc_adb_cmd_enabled(unsigned options, bool online, bool rooted);
+
 struct sc_custom_adb_cmd {
     char name[128];
     char command[4096];
     enum sc_cmd_kind kind;
     enum sc_cmd_target target;
     enum sc_cmd_pin pin;
+    unsigned options;
 };
 
 struct sc_custom_adb_cmd_list {

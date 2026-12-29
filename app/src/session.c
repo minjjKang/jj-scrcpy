@@ -210,6 +210,12 @@ sc_controller_on_ended(struct sc_controller *controller, bool error,
 }
 
 static void
+sc_server_on_root_verified(struct sc_server *server, void *userdata) {
+    (void) server;
+    notify_session(userdata, 0, SC_EVENT_SESSION_ROOT_VERIFIED);
+}
+
+static void
 sc_server_on_rooting(struct sc_server *server, void *userdata) {
     (void) server;
     notify_session(userdata, 0, SC_EVENT_SESSION_ROOTING);
@@ -408,6 +414,7 @@ sc_session_start_server(struct sc_session *s, bool auto_root) {
 
     static const struct sc_server_callbacks cbs = {
         .on_rooting = sc_server_on_rooting,
+        .on_root_verified = sc_server_on_root_verified,
         .on_connection_failed = sc_server_on_connection_failed,
         .on_connected = sc_server_on_connected,
         .on_disconnected = sc_server_on_disconnected,

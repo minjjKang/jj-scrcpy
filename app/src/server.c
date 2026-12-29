@@ -1088,9 +1088,15 @@ run_server(void *data) {
     assert(serial);
     LOGD("Device serial: %s", serial);
 
-    if (params->auto_root && !ensure_root(server)) {
-        server->root_failed = true;
-        goto error_connection_failed;
+    if (params->auto_root) {
+        if (!ensure_root(server)) {
+            server->root_failed = true;
+            goto error_connection_failed;
+        }
+        server->cbs->on_root_verified(server, server->cbs_userdata);
+    } else if (params->adb_tracked
+            && sc_adb_check_root(&server->intr, serial) == 1) {
+        server->cbs->on_root_verified(server, server->cbs_userdata);
     }
 
     ok = push_server(&server->intr, serial);

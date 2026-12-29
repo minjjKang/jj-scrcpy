@@ -18,6 +18,7 @@ static void
 retire(struct sc_reconnect_fsm *f) {
     if (active(f)) {
         f->rooting = false;
+        f->rooted = false;
         f->state = SC_FSM_RETIRING;
         f->retire_pending = true;
     }

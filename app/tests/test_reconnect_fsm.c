@@ -29,7 +29,9 @@ main(void) {
         sc_reconnect_fsm_session_failed(&f, gen - 1, now);
         sc_reconnect_fsm_session_disconnected(&f, gen - 1, now);
         assert(f.state == SC_FSM_STREAMING);
+        f.rooted = true;
         sc_reconnect_fsm_session_disconnected(&f, gen, now);
+        assert(!f.rooted);
         a = sc_reconnect_fsm_poll(&f, now);
         assert(a.type == SC_FSM_ACTION_RETIRE && a.generation == gen);
         sc_reconnect_fsm_devices_updated(&f, &empty);

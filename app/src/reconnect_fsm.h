@@ -34,6 +34,7 @@ struct sc_reconnect_fsm {
     sc_tick next_retry_at;
     bool auto_root;
     bool rooting;
+    bool rooted;
     bool root_failed;
     bool online;
     bool hidden_in_tray;

@@ -222,6 +222,14 @@ ensure_cap(struct sc_custom_adb_cmd_list *list) {
 }
 
 bool
+sc_adb_cmd_enabled(unsigned options, bool online, bool rooted) {
+    if (options & SC_CMD_ROOT_REQUIRED) {
+        return online && rooted;
+    }
+    return !(options & SC_CMD_DEVICE_REQUIRED) || online;
+}
+
+bool
 sc_adb_cmds_add_ex(struct sc_custom_adb_cmd_list *list, const char *name,
                    const char *command, enum sc_cmd_pin pin) {
     if (!list || !name || !command || !valid_pin(pin)) {
@@ -288,6 +296,7 @@ sc_adb_cmds_update(struct sc_custom_adb_cmd_list *list, size_t index,
         .kind = SC_CMD_KIND_COMMAND,
         .pin = list->items[index].pin,
         .target = list->items[index].target,
+        .options = list->items[index].options,
     };
     trim_name(item.name, sizeof(item.name), name);
     if (!*item.name || !normalize_command(item.command, sizeof(item.command),
@@ -414,6 +423,13 @@ sc_adb_cmds_parse(const char *text, struct sc_custom_adb_cmd_list *out) {
                 target = SC_TARGET_SERIAL;
                 tag += 7;
             }
+            // Optional bit mask between the target and pin, e.g. @cmd:ps:5:top.
+            unsigned options = 0;
+            if (tab1 - tag >= 2 && tag[0] >= '0' && tag[0] <= '7'
+                    && tag[1] == ':') {
+                options = tag[0] - '0';
+                tag += 2;
+            }
             size_t pin_len = (size_t) (tab1 - tag);
             enum sc_cmd_pin pin = SC_CMD_PIN_NONE;
             if (!parse_pin(tag, pin_len, &pin)) {
@@ -438,6 +454,7 @@ sc_adb_cmds_parse(const char *text, struct sc_custom_adb_cmd_list *out) {
                            target == SC_TARGET_CMD);
             if (sc_adb_cmds_add_ex(out, name, cmd, pin)) {
                 out->items[out->count - 1].target = target;
+                out->items[out->count - 1].options = options;
             }
             continue;
         }
@@ -491,7 +508,9 @@ sc_adb_cmds_serialize(const struct sc_custom_adb_cmd_list *list) {
         const char *prefix = it->target == SC_TARGET_POWERSHELL ? "@cmd:ps:"
                            : it->target == SC_TARGET_SERIAL ? "@cmd:serial:"
                            : "@cmd:";
+        char options[] = {(char) ('0' + it->options), ':', '\0'};
         if (!sc_strbuf_append_str(&buf, prefix)
+                || (it->options && !sc_strbuf_append_str(&buf, options))
                 || !sc_strbuf_append_str(&buf, pin)
                 || !sc_strbuf_append_char(&buf, '\t')
                 || !sc_strbuf_append_str(&buf, name)
