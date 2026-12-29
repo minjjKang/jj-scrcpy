@@ -108,7 +108,14 @@ struct sc_server {
     void *cbs_userdata;
 };
 
+enum sc_server_stage {
+    SC_SERVER_PUSH,
+    SC_SERVER_TUNNEL,
+    SC_SERVER_START,
+};
+
 struct sc_server_callbacks {
+    void (*on_progress)(enum sc_server_stage stage, void *userdata);
     void (*on_root_verified)(struct sc_server *server, void *userdata);
     void (*on_rooting)(struct sc_server *server, void *userdata);
 

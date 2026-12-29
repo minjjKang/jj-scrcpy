@@ -306,7 +306,10 @@ sc_screen_render(struct sc_screen *screen, bool update_content_rect) {
         sc_sdl_render_clear(screen->renderer);
 #ifdef _WIN32
         if (screen->status_tex) {
-            sc_fluent_render_waiting(screen->renderer, screen->status_tex);
+            const SDL_Color *accent = sc_screen_loading(screen)
+                                    ? &screen->status_accent : NULL;
+            sc_fluent_render_waiting(screen->renderer, screen->status_tex,
+                                     accent);
         }
 #endif
         SDL_RenderPresent(screen->renderer);
@@ -597,6 +600,7 @@ sc_screen_init(struct sc_screen *screen,
     screen->waiting = params->native_hwnd != NULL;
     screen->has_sized_once = params->preserve_initial_size;
     screen->status_tex = NULL;
+    screen->waiting_view = SC_VIEW_IDLE;
     screen->status_bg = (SDL_Color) {20, 22, 26, 255};
     screen->controller = params->controller;
 
@@ -1571,6 +1575,17 @@ sc_screen_convert_window_to_frame_coords(struct sc_screen *screen,
 }
 
 #ifdef _WIN32
+bool
+sc_screen_loading(const struct sc_screen *screen) {
+    return screen->status_tex && sc_waiting_view_loading(screen->waiting_view);
+}
+
+void
+sc_screen_refresh_loading(struct sc_screen *screen) {
+    assert(sc_screen_loading(screen));
+    sc_screen_render(screen, false);
+}
+
 void
 sc_screen_set_waiting_view(struct sc_screen *screen, enum sc_waiting_view view) {
     if (!screen->waiting && screen->window_shown) {
@@ -1578,6 +1593,11 @@ sc_screen_set_waiting_view(struct sc_screen *screen, enum sc_waiting_view view) 
     }
     clear_status_texture(screen);
     struct sc_fluent_colors colors = sc_fluent_colors();
+    screen->waiting_view = view;
+    screen->status_accent = (SDL_Color) {
+        GetRValue(colors.accent), GetGValue(colors.accent),
+        GetBValue(colors.accent), 255,
+    };
     screen->status_bg = (SDL_Color) {
         GetRValue(colors.canvas), GetGValue(colors.canvas),
         GetBValue(colors.canvas), 255,

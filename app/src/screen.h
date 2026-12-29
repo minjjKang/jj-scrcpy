@@ -79,7 +79,9 @@ struct sc_screen {
     bool has_sized_once;
     bool host_fullscreen;
     SDL_Texture *status_tex;
+    enum sc_waiting_view waiting_view;
     SDL_Color status_bg;
+    SDL_Color status_accent;
     SDL_Window *window;
     SDL_WindowID window_id;
     uint32_t bind_seq;
@@ -181,6 +183,8 @@ struct sc_screen_bind_params {
 void sc_screen_detach(struct sc_screen *screen);
 bool sc_screen_rebind(struct sc_screen *screen,
                       const struct sc_screen_bind_params *params);
+bool sc_screen_loading(const struct sc_screen *screen);
+void sc_screen_refresh_loading(struct sc_screen *screen);
 void sc_screen_enter_waiting(struct sc_screen *screen);
 #ifdef _WIN32
 void sc_screen_set_waiting_view(struct sc_screen *screen, enum sc_waiting_view view);

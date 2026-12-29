@@ -210,6 +210,20 @@ sc_controller_on_ended(struct sc_controller *controller, bool error,
 }
 
 static void
+sc_server_on_progress(enum sc_server_stage stage, void *userdata) {
+    struct sc_session *s = userdata;
+    if (s->generation) {
+        static const enum sc_waiting_view views[] = {
+            [SC_SERVER_PUSH] = SC_VIEW_PUSH,
+            [SC_SERVER_TUNNEL] = SC_VIEW_TUNNEL,
+            [SC_SERVER_START] = SC_VIEW_START,
+        };
+        sc_push_window_event_ex(SC_EVENT_SESSION_PROGRESS, s->window_id,
+                                views[stage], (void *) (uintptr_t) s->generation);
+    }
+}
+
+static void
 sc_server_on_root_verified(struct sc_server *server, void *userdata) {
     (void) server;
     notify_session(userdata, 0, SC_EVENT_SESSION_ROOT_VERIFIED);
@@ -413,6 +427,7 @@ sc_session_start_server(struct sc_session *s, bool auto_root) {
     };
 
     static const struct sc_server_callbacks cbs = {
+        .on_progress = sc_server_on_progress,
         .on_rooting = sc_server_on_rooting,
         .on_root_verified = sc_server_on_root_verified,
         .on_connection_failed = sc_server_on_connection_failed,

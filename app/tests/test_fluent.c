@@ -29,8 +29,8 @@ check_waiting_view(SDL_Renderer *renderer, SDL_Surface *output, UINT dpi,
 }
 
 static void
-check_compact_view(void) {
-    SDL_Surface *output = SDL_CreateSurface(244, 89, SDL_PIXELFORMAT_XRGB8888);
+check_compact_view(enum sc_waiting_view view, int height) {
+    SDL_Surface *output = SDL_CreateSurface(244, height, SDL_PIXELFORMAT_XRGB8888);
     assert(output);
     SDL_Renderer *renderer = SDL_CreateSoftwareRenderer(output);
     assert(renderer);
@@ -38,27 +38,34 @@ check_compact_view(void) {
         .canvas = RGB(255, 255, 255),
         .text = RGB(0, 0, 0),
         .secondary = RGB(60, 60, 60),
+        .stroke = RGB(210, 210, 210),
     };
-    SDL_Texture *texture = sc_fluent_waiting_texture(renderer, 96, &colors, SC_VIEW_IDLE);
+    SDL_Texture *texture = sc_fluent_waiting_texture(renderer, 96, &colors,
+                                                     view);
     assert(texture);
     assert(SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255));
     assert(SDL_RenderClear(renderer));
-    sc_fluent_render_waiting(renderer, texture);
+    bool loading = view != SC_VIEW_IDLE && view != SC_VIEW_ROOT_FAILED;
+    assert(sc_waiting_view_loading(view) == loading);
+    SDL_Color accent = {0, 100, 255, 255};
+    sc_fluent_render_waiting(renderer, texture, loading ? &accent : NULL);
     assert(SDL_FlushRenderer(renderer));
 
     // A compact view contains the title and instructions without the blue art.
-    bool title = false, instructions = false;
+    bool title = false, instructions = false, bar = false;
     for (int y = 0; y < output->h; ++y) {
         for (int x = 0; x < output->w; ++x) {
             Uint8 r, g, b, a;
             assert(SDL_ReadSurfacePixel(output, x, y, &r, &g, &b, &a));
+            bar |= r == 0 && g == 100 && b == 255;
             if (r < 128 && g < 128 && b < 128) {
                 title |= y < output->h / 3;
-                instructions |= y > output->h / 2;
+                instructions |= y > output->h * 3 / 5;
             }
         }
     }
     assert(title && instructions);
+    assert(bar == loading);
     SDL_DestroyTexture(texture);
     SDL_DestroyRenderer(renderer);
     SDL_DestroySurface(output);
@@ -90,7 +97,14 @@ main(int argc, char *argv[]) {
 
     SDL_DestroyRenderer(renderer);
     SDL_DestroySurface(output);
-    check_compact_view();
+    check_compact_view(SC_VIEW_IDLE, 89);
+    check_compact_view(SC_VIEW_ROOT_FAILED, 89);
+    check_compact_view(SC_VIEW_CONNECTING, 89);
+    check_compact_view(SC_VIEW_ROOTING, 48);
+    check_compact_view(SC_VIEW_PUSH, 48);
+    check_compact_view(SC_VIEW_TUNNEL, 48);
+    check_compact_view(SC_VIEW_START, 48);
+    check_compact_view(SC_VIEW_FIRST_FRAME, 48);
     sc_fluent_shutdown(token);
     return 0;
 }

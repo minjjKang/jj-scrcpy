@@ -273,6 +273,9 @@ enum {
     VIEW_HEIGHT = 236,
     TITLE_TOP = 152,
     TITLE_BOTTOM = 184,
+    BAR_TOP = 186,
+    BAR_LEFT = 48,
+    BAR_HEIGHT = 4,
 };
 
 SDL_Texture *
@@ -312,11 +315,23 @@ sc_fluent_waiting_texture(SDL_Renderer *renderer, UINT dpi,
             L"then connect it to this PC.",
         },
         [SC_VIEW_CONNECTING] = {
-            L"Connecting\u2026", L"Starting screen mirroring.",
+            L"Connecting\u2026", L"Checking the ADB connection.",
             L"Allow access on your phone if prompted.",
         },
         [SC_VIEW_ROOTING] = {
-            L"rooting...", L"Waiting for ADB root access.", L"",
+            L"Connecting\u2026", L"Waiting for ADB root access.", L"",
+        },
+        [SC_VIEW_PUSH] = {
+            L"Connecting\u2026", L"Sending the server to your device.", L"",
+        },
+        [SC_VIEW_TUNNEL] = {
+            L"Connecting\u2026", L"Opening the ADB tunnel.", L"",
+        },
+        [SC_VIEW_START] = {
+            L"Connecting\u2026", L"Starting the server on your device.", L"",
+        },
+        [SC_VIEW_FIRST_FRAME] = {
+            L"Connecting\u2026", L"Waiting for the first video frame.", L"",
         },
         [SC_VIEW_ROOT_FAILED] = {
             L"Auto Root failed", L"Could not verify ADB root access.",
@@ -324,8 +339,18 @@ sc_fluent_waiting_texture(SDL_Renderer *renderer, UINT dpi,
         },
     };
     sc_fluent_text(dc, title, c->text, rc, messages[view].title, DT_CENTER);
-    rc.top = MulDiv(191, dpi, 96);
-    rc.bottom = MulDiv(211, dpi, 96);
+    bool loading = sc_waiting_view_loading(view);
+    if (loading) {
+        RECT track = {
+            MulDiv(BAR_LEFT, dpi, 96), MulDiv(BAR_TOP, dpi, 96),
+            w - MulDiv(BAR_LEFT, dpi, 96),
+            MulDiv(BAR_TOP + BAR_HEIGHT, dpi, 96),
+        };
+        FillRect(dc, &track, sc_fluent_brush(dc, c->stroke));
+    }
+    int top = loading ? 195 : 191;
+    rc.top = MulDiv(top, dpi, 96);
+    rc.bottom = MulDiv(top + 20, dpi, 96);
     sc_fluent_text(dc, body, c->secondary, rc, messages[view].line1, DT_CENTER);
     OffsetRect(&rc, 0, MulDiv(20, dpi, 96));
     sc_fluent_text(dc, body, c->secondary, rc, messages[view].line2, DT_CENTER);
@@ -348,7 +373,8 @@ sc_fluent_waiting_texture(SDL_Renderer *renderer, UINT dpi,
 
 
 void
-sc_fluent_render_waiting(SDL_Renderer *renderer, SDL_Texture *texture) {
+sc_fluent_render_waiting(SDL_Renderer *renderer, SDL_Texture *texture,
+                         const SDL_Color *accent) {
     int w, h;
     if (!SDL_GetCurrentRenderOutputSize(renderer, &w, &h) || w <= 0 || h <= 0) {
         return;
@@ -360,7 +386,9 @@ sc_fluent_render_waiting(SDL_Renderer *renderer, SDL_Texture *texture) {
         src.y = MulDiv(TITLE_TOP, texture->h, VIEW_HEIGHT);
         src.h -= src.y;
         if (h < src.h * scale * .85f) {
-            src.h = MulDiv(TITLE_BOTTOM - TITLE_TOP, texture->h, VIEW_HEIGHT);
+            // Keep the bar and status together when dropping the hint.
+            int bottom = accent ? 215 : TITLE_BOTTOM;
+            src.h = MulDiv(bottom - TITLE_TOP, texture->h, VIEW_HEIGHT);
         }
     }
     scale = SDL_min(scale, h / src.h);
@@ -371,4 +399,18 @@ sc_fluent_render_waiting(SDL_Renderer *renderer, SDL_Texture *texture) {
         .h = src.h * scale,
     };
     SDL_RenderTexture(renderer, texture, &src, &dst);
+    if (accent) {
+        float unit = dst.w / VIEW_WIDTH;
+        float width = (VIEW_WIDTH - 2 * BAR_LEFT) * unit;
+        float phase = (SDL_GetTicks() % 1600) / 1600.f;
+        float position = .5f - .5f * SDL_cosf(phase * 2 * SDL_PI_F);
+        SDL_FRect bar = {
+            .x = dst.x + BAR_LEFT * unit + position * width * .7f,
+            .y = dst.y + BAR_TOP * unit - src.y * scale,
+            .w = width * .3f,
+            .h = BAR_HEIGHT * unit,
+        };
+        SDL_SetRenderDrawColor(renderer, accent->r, accent->g, accent->b, 255);
+        SDL_RenderFillRect(renderer, &bar);
+    }
 }

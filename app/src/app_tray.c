@@ -689,7 +689,7 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
         case SC_EVENT_UI_APPEARANCE_CHANGED: {
             struct sc_tray_window *w = find_window_by_id(app, win_id);
             if (w && !w->closing) {
-                update_waiting_view(w);
+                sc_screen_set_waiting_view(&w->screen, w->screen.waiting_view);
             }
             return false;
         }
@@ -1031,12 +1031,18 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
             show_msg(app, msg, MB_OK | MB_ICONERROR);
             return false;
         }
+        case SC_EVENT_SESSION_PROGRESS:
         case SC_EVENT_SESSION_CONNECTED: {
             struct sc_tray_window *w = find_window_by_id(app, win_id);
             if (!w || w->fsm.state != SC_FSM_CONNECTING
                     || gen != w->fsm.active_generation) {
                 break;
             }
+            if (event->type == SC_EVENT_SESSION_PROGRESS) {
+                sc_screen_set_waiting_view(&w->screen, event->user.code);
+                return false;
+            }
+            sc_screen_set_waiting_view(&w->screen, SC_VIEW_FIRST_FRAME);
             if (app->opts->audio_playback) {
                 if (app->audio_active_count == 0
                         && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
@@ -1170,6 +1176,7 @@ run_loop(struct sc_tray_app *app, int smoke_ms) {
                              : INT64_MAX;
     sc_tick update_check_at = smoke_ms ? INT64_MAX
                                        : sc_tick_now() + SC_TICK_FROM_SEC(5);
+    sc_tick next_animation = 0;
     sc_tick shutdown_limit = INT64_MAX;
     bool dirty = true;
     bool ok = true;
@@ -1251,9 +1258,19 @@ run_loop(struct sc_tray_app *app, int smoke_ms) {
 
         sc_tick deadline = MIN(smoke, shutdown_limit);
         deadline = MIN(deadline, update_check_at);
+        bool animate = now >= next_animation;
+        if (animate) {
+            next_animation = now + SC_TICK_FROM_MS(33);
+        }
         for (size_t j = 0; j < app->window_count; ++j) {
-            deadline = MIN(deadline,
-                           sc_reconnect_fsm_next_deadline(&app->windows[j]->fsm));
+            struct sc_tray_window *w = app->windows[j];
+            deadline = MIN(deadline, sc_reconnect_fsm_next_deadline(&w->fsm));
+            if (sc_screen_loading(&w->screen)) {
+                if (animate) {
+                    sc_screen_refresh_loading(&w->screen);
+                }
+                deadline = MIN(deadline, next_animation);
+            }
         }
         int wait = -1;
         if (deadline != INT64_MAX) {

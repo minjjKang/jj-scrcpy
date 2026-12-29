@@ -37,6 +37,7 @@ void sc_fluent_text(HDC dc, HFONT font, COLORREF color, RECT rect,
 SDL_Texture *sc_fluent_waiting_texture(SDL_Renderer *renderer, UINT dpi,
                                        const struct sc_fluent_colors *colors,
                                        enum sc_waiting_view view);
-void sc_fluent_render_waiting(SDL_Renderer *renderer, SDL_Texture *texture);
+void sc_fluent_render_waiting(SDL_Renderer *renderer, SDL_Texture *texture,
+                              const SDL_Color *accent);
 
 #endif

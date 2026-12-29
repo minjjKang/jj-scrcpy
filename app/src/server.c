@@ -1099,6 +1099,7 @@ run_server(void *data) {
         server->cbs->on_root_verified(server, server->cbs_userdata);
     }
 
+    server->cbs->on_progress(SC_SERVER_PUSH, server->cbs_userdata);
     ok = push_server(&server->intr, serial);
     if (!ok) {
         goto error_connection_failed;
@@ -1134,6 +1135,7 @@ run_server(void *data) {
     assert(r == sizeof(SC_SOCKET_NAME_PREFIX) - 1 + 8);
     assert(server->device_socket_name);
 
+    server->cbs->on_progress(SC_SERVER_TUNNEL, server->cbs_userdata);
     ok = sc_adb_tunnel_open(&server->tunnel, &server->intr, serial,
                             server->device_socket_name, params->port_range,
                             params->force_adb_forward);
@@ -1141,6 +1143,7 @@ run_server(void *data) {
         goto error_connection_failed;
     }
 
+    server->cbs->on_progress(SC_SERVER_START, server->cbs_userdata);
     // server will connect to our server socket
     sc_pid pid = execute_server(server, params);
     if (pid == SC_PROCESS_NONE) {
