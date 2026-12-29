@@ -404,6 +404,13 @@ if get_option('tests') or get_option('buildtype') == 'debug'
 
     if host_machine.system() == 'windows'
         tests += [
+            ['test_terminal', [
+                'tests/test_terminal.c',
+                'src/sys/win/terminal.c',
+                'src/sys/win/fluent.c',
+                'src/util/str.c',
+                'src/util/strbuf.c',
+            ]],
             ['test_fluent', [
                 'tests/test_fluent.c',
                 'src/sys/win/fluent.c',

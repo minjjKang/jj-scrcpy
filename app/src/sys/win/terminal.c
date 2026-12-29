@@ -8,8 +8,15 @@
 #include <string.h>
 #include "util/str.h"
 
+#define HISTORY_SIZE 32
+
 struct session {
-    HWND tab, log, input;
+    HWND tab, log;
+    const wchar_t *prompt;
+    int input_start;
+    bool partial;
+    wchar_t *history[HISTORY_SIZE], *draft;
+    int count, cursor;
     HANDLE in, out, job, process, writer;
     char line[8200];
     UINT codepage;
@@ -19,7 +26,7 @@ struct session {
 };
 
 struct sc_terminal {
-    HWND pane, port, baud, connect, send, clear, reset;
+    HWND pane, port, baud, connect, clear, reset;
     struct sc_fluent_theme *theme;
     struct session sessions[SC_TARGET_COUNT];
     enum sc_cmd_target active;
@@ -27,15 +34,53 @@ struct sc_terminal {
 };
 
 static void
-append(HWND log, const wchar_t *text) {
-    int len = GetWindowTextLengthW(log);
-    if (len > 128 * 1024) {
-        SendMessageW(log, EM_SETSEL, 0, len - 96000);
-        SendMessageW(log, EM_REPLACESEL, FALSE, (LPARAM) L"");
-    }
-    SendMessageW(log, EM_SETSEL, GetWindowTextLengthW(log), -1);
+replace(HWND log, int first, int last, const wchar_t *text) {
+    SendMessageW(log, EM_SETSEL, first, last);
     SendMessageW(log, EM_REPLACESEL, FALSE, (LPARAM) text);
-    SendMessageW(log, EM_SCROLLCARET, 0, 0);
+}
+
+static void
+clear_output(struct session *s) {
+    replace(s->log, 0, s->input_start, s->prompt);
+    s->input_start = wcslen(s->prompt);
+    s->partial = false;
+    SendMessageW(s->log, EM_SETLIMITTEXT, s->input_start + 4095, 0);
+    SendMessageW(s->log, EM_SETSEL, GetWindowTextLengthW(s->log), -1);
+}
+
+// Insert output before the live prompt. The temporary newline after an
+// incomplete chunk is replaced when the next part of that line arrives.
+static void
+append(struct session *s, const wchar_t *text) {
+    if (!*text) {
+        return;
+    }
+    HWND log = s->log;
+    DWORD first, last;
+    SendMessageW(log, EM_GETSEL, (WPARAM) &first, (LPARAM) &last);
+    int old = s->input_start;
+    int pos = old - (int) wcslen(s->prompt);
+    int cut = pos > 128 * 1024 ? pos - 96000 : 0;
+    if (cut) {
+        replace(log, 0, cut, L"");
+        pos -= cut;
+    }
+    int before = GetWindowTextLengthW(log);
+    SendMessageW(log, EM_SETLIMITTEXT, 160000, 0);
+    replace(log, pos - (s->partial ? 2 : 0), pos, text);
+    s->partial = text[wcslen(text) - 1] != '\n';
+    if (s->partial) {
+        SendMessageW(log, EM_REPLACESEL, FALSE, (LPARAM) L"\r\n");
+    }
+    s->input_start += GetWindowTextLengthW(log) - before - cut;
+    SendMessageW(log, EM_SETLIMITTEXT, s->input_start + 4095, 0);
+    int delta = s->input_start - old;
+    int start = (int) first >= old ? (int) first + delta : MAX(0, (int) first - cut);
+    int end = (int) last >= old ? (int) last + delta : MAX(0, (int) last - cut);
+    SendMessageW(log, EM_SETSEL, start, end);
+    if (start >= s->input_start) {
+        SendMessageW(log, EM_SCROLLCARET, 0, 0);
+    }
 }
 
 static int
@@ -78,7 +123,7 @@ receive(struct session *s, char *buf, int len) {
         s->cr = ch == '\r';
     }
     lines[pos] = 0;
-    append(s->log, lines);
+    append(s, lines);
 }
 
 static void
@@ -189,14 +234,14 @@ toggle_serial(struct sc_terminal *t) {
     struct session *s = &t->sessions[SC_TARGET_SERIAL];
     if (s->in) {
         stop(s);
-        append(s->log, L"[Disconnected]\r\n");
+        append(s, L"[Disconnected]\r\n");
     } else {
         wchar_t port[32] = {0}, baud[16], path[64], *end;
         GetWindowTextW(t->port, port, 32);
         GetWindowTextW(t->baud, baud, 16);
         long number = wcstol(port + 3, &end, 10);
         if (_wcsnicmp(port, L"COM", 3) || number <= 0 || *end) {
-            append(s->log, L"[Enter a port such as COM3]\r\n");
+            append(s, L"[Enter a port such as COM3]\r\n");
             return;
         }
         swprintf(path, 64, L"\\\\.\\COM%ld", number);
@@ -212,14 +257,14 @@ toggle_serial(struct sc_terminal *t) {
             wchar_t error[96];
             swprintf(error, 96, L"[Could not open COM%ld (error %lu)]\r\n",
                      number, GetLastError());
-            append(s->log, error);
+            append(s, error);
             if (h != INVALID_HANDLE_VALUE) {
                 CloseHandle(h);
             }
             return;
         }
         s->in = s->out = h;
-        append(s->log, L"[Connected]\r\n");
+        append(s, L"[Connected]\r\n");
     }
     serial_controls(t);
 }
@@ -233,7 +278,7 @@ poll_session(struct sc_terminal *t, enum sc_cmd_target target) {
     if (s->writer && WaitForSingleObject(s->writer, 0) == WAIT_OBJECT_0) {
         DWORD result;
         if (!GetExitCodeThread(s->writer, &result) || result) {
-            append(s->log, L"[Write failed]\r\n");
+            append(s, L"[Write failed]\r\n");
         }
         CloseHandle(s->writer);
         s->writer = NULL;
@@ -257,7 +302,7 @@ poll_session(struct sc_terminal *t, enum sc_cmd_target target) {
     if (!ok || (!serial && !available
             && WaitForSingleObject(s->process, 0) == WAIT_OBJECT_0)) {
         stop(s);
-        append(s->log, L"\r\n[Session closed]\r\n");
+        append(s, L"\r\n[Session closed]\r\n");
         if (serial) {
             serial_controls(t);
         }
@@ -279,7 +324,6 @@ select_tab(struct sc_terminal *t, enum sc_cmd_target target) {
         bool active = i == (int) target;
         InvalidateRect(s->tab, NULL, FALSE);
         ShowWindow(s->log, active ? SW_SHOW : SW_HIDE);
-        ShowWindow(s->input, active ? SW_SHOW : SW_HIDE);
     }
     int show = target == SC_TARGET_SERIAL ? SW_SHOW : SW_HIDE;
     ShowWindow(t->port, show);
@@ -291,7 +335,7 @@ select_tab(struct sc_terminal *t, enum sc_cmd_target target) {
     int row = MulDiv(30, t->theme->dpi, 96);
     int top = row * (show ? 2 : 1);
     MoveWindow(t->sessions[target].log, 0, top, r.right,
-               MAX(1, r.bottom - top - row), TRUE);
+               MAX(1, r.bottom - top), TRUE);
 }
 
 void
@@ -305,7 +349,7 @@ sc_terminal_layout(struct sc_terminal *t, int y, int width, int height) {
     }
     MoveWindow(t->pane, 0, y, width, height, TRUE);
     int row = MulDiv(30, t->theme->dpi, 96);
-    int unit = MIN(width / 10, row);
+    int unit = MIN(width / 12, row);
     for (HWND h = GetWindow(t->pane, GW_CHILD); h; h = GetWindow(h, GW_HWNDNEXT)) {
         SendMessageW(h, WM_SETFONT, (WPARAM) t->theme->body, FALSE);
     }
@@ -315,14 +359,10 @@ sc_terminal_layout(struct sc_terminal *t, int y, int width, int height) {
         int w = i == SC_TARGET_POWERSHELL ? 4 * unit : 2 * unit;
         MoveWindow(s->tab, x, 0, w, row, TRUE);
         x += w;
-        int buttons = i == SC_TARGET_SERIAL ? 2 : 4;
-        MoveWindow(s->input, 0, height - row, width - buttons * unit, row, TRUE);
-        SendMessageW(s->input, WM_SETFONT, (WPARAM) t->theme->mono, TRUE);
         SendMessageW(s->log, WM_SETFONT, (WPARAM) t->theme->mono, TRUE);
     }
     MoveWindow(t->clear, width - 2 * unit, 0, 2 * unit, row, TRUE);
-    MoveWindow(t->reset, width - 4 * unit, height - row, 2 * unit, row, TRUE);
-    MoveWindow(t->send, width - 2 * unit, height - row, 2 * unit, row, TRUE);
+    MoveWindow(t->reset, width - 4 * unit, 0, 2 * unit, row, TRUE);
     MoveWindow(t->port, 0, row, 3 * unit, row * 7, TRUE);
     MoveWindow(t->baud, 3 * unit, row, 4 * unit, row * 7, TRUE);
     MoveWindow(t->connect, 7 * unit, row, 3 * unit, row, TRUE);
@@ -331,14 +371,22 @@ sc_terminal_layout(struct sc_terminal *t, int y, int width, int height) {
 
 static void
 echo_command(struct session *s, const char *text) {
-    append(s->log, L"> ");
-    char buf[4096];
-    int n = snprintf(buf, sizeof(buf), "%s", text);
-    if (n > 0 && n < (int) sizeof(buf)) {
-        struct session line = {.log = s->log, .codepage = CP_UTF8};
-        receive(&line, buf, n);
+    wchar_t *wide = sc_str_to_wchars(text);
+    if (!wide) {
+        return;
     }
-    append(s->log, L"\r\n");
+    wchar_t line[8224];
+    wcscpy(line, s->prompt);
+    wchar_t *dst = line + wcslen(line);
+    for (const wchar_t *p = wide; *p; ++p) {
+        if (*p == '\n' && (p == wide || p[-1] != '\r')) {
+            *dst++ = '\r';
+        }
+        *dst++ = *p;
+    }
+    wcscpy(dst, L"\r\n");
+    append(s, line);
+    free(wide);
 }
 
 void
@@ -350,8 +398,8 @@ sc_terminal_batch(struct sc_terminal *t, const char *text, bool start) {
     } else {
         wchar_t *wide = sc_str_to_wchars(text);
         if (wide) {
-            append(s->log, wide);
-            append(s->log, L"\r\n");
+            append(s, wide);
+            append(s, L"\r\n");
             free(wide);
         }
     }
@@ -364,21 +412,21 @@ sc_terminal_send(struct sc_terminal *t, enum sc_cmd_target target,
     struct session *s = &t->sessions[target];
     poll_session(t, target);
     if (s->writer) {
-        append(s->log, L"[Write in progress, try again]\r\n");
+        append(s, L"[Write in progress, try again]\r\n");
         return false;
     }
     if (strlen(command) > 4095) {
-        append(s->log, L"[Command exceeds 4095 bytes]\r\n");
+        append(s, L"[Command exceeds 4095 bytes]\r\n");
         return false;
     }
     bool ps = target == SC_TARGET_POWERSHELL;
     if (!s->in) {
         if (target == SC_TARGET_SERIAL) {
-            append(s->log, L"[Open a COM port first]\r\n");
+            append(s, L"[Open a COM port first]\r\n");
             return false;
         }
         if (!open_shell(s, ps, t->device)) {
-            append(s->log, L"[Could not start shell]\r\n");
+            append(s, L"[Could not start shell]\r\n");
             return false;
         }
     }
@@ -389,7 +437,7 @@ sc_terminal_send(struct sc_terminal *t, enum sc_cmd_target target,
             wide, -1, s->line, sizeof(s->line) - 2, NULL, &lossy) : 0;
         free(wide);
         if (!count || lossy) {
-            append(s->log, L"[CMD cannot encode this text. Try PowerShell.]\r\n");
+            append(s, L"[CMD cannot encode this text. Try PowerShell.]\r\n");
             return false;
         }
         strcpy(s->line + count - 1, "\r\n");
@@ -405,32 +453,129 @@ sc_terminal_send(struct sc_terminal *t, enum sc_cmd_target target,
     }
     s->writer = CreateThread(NULL, 0, write_line, s, 0, NULL);
     if (!s->writer) {
-        append(s->log, L"[Could not start write]\r\n");
+        append(s, L"[Could not start write]\r\n");
         return false;
     }
     echo_command(s, command);
     return true;
 }
 
+static wchar_t *
+current_line(struct session *s) {
+    int len = GetWindowTextLengthW(s->log);
+    if (len < s->input_start) {
+        return NULL;
+    }
+    wchar_t *text = malloc((len + 1) * sizeof(*text));
+    if (text) {
+        GetWindowTextW(s->log, text, len + 1);
+        memmove(text, text + s->input_start,
+                (len - s->input_start + 1) * sizeof(*text));
+    }
+    return text;
+}
+
 static void
-submit(struct sc_terminal *t) {
-    HWND input = t->sessions[t->active].input;
-    wchar_t buf[4096];
-    GetWindowTextW(input, buf, 4096);
-    char *line = sc_str_from_wchars(buf);
-    if (line && sc_terminal_send(t, t->active, line)) {
-        SetWindowTextW(input, L"");
+recall(struct session *s, int step) {
+    int next = s->cursor + step;
+    if (next < 0 || next > s->count) {
+        return;
+    }
+    if (s->cursor == s->count) {
+        wchar_t *draft = current_line(s);
+        if (!draft) {
+            return;
+        }
+        free(s->draft);
+        s->draft = draft;
+    }
+    s->cursor = next;
+    replace(s->log, s->input_start, -1,
+            next == s->count ? s->draft : s->history[next]);
+    SendMessageW(s->log, EM_SCROLLCARET, 0, 0);
+}
+
+static void
+submit(struct sc_terminal *t, enum sc_cmd_target target) {
+    struct session *s = &t->sessions[target];
+    wchar_t *text = current_line(s);
+    if (!text) {
+        return;
+    }
+    char *line = sc_str_from_wchars(text);
+    if (line && sc_terminal_send(t, target, line)) {
+        replace(s->log, s->input_start, -1, L"");
+        if (*text && (!s->count || wcscmp(text, s->history[s->count - 1]))) {
+            if (s->count == HISTORY_SIZE) {
+                free(s->history[0]);
+                --s->count;
+                memmove(s->history, s->history + 1,
+                        s->count * sizeof(*s->history));
+            }
+            s->history[s->count++] = text;
+            text = NULL;
+        }
+        s->cursor = s->count;
+        free(s->draft);
+        s->draft = NULL;
     }
     free(line);
-    SetFocus(input);
+    free(text);
 }
 
 static LRESULT CALLBACK
 input_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
-    (void) id;
-    if (msg == WM_CHAR && wp == '\r') {
-        submit((struct sc_terminal *) data);
+    struct sc_terminal *t = (void *) data;
+    struct session *s = &t->sessions[id];
+    if (msg == WM_UNDO || msg == EM_UNDO) {
         return 0;
+    }
+    if (msg == WM_CHAR && wp == '\r') {
+        submit(t, id);
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && (wp == VK_UP || wp == VK_DOWN)
+            && GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_CONTROL) >= 0) {
+        recall(s, wp == VK_UP ? -1 : 1);
+        return 0;
+    }
+    // Allow selection and copying anywhere, but only edit the draft.
+    if (msg == WM_KEYDOWN || msg == WM_CHAR || msg == WM_PASTE
+            || msg == WM_CUT || msg == WM_CLEAR || msg == WM_IME_STARTCOMPOSITION
+            || msg == WM_IME_CHAR) {
+        DWORD first, last;
+        SendMessageW(hwnd, EM_GETSEL, (WPARAM) &first, (LPARAM) &last);
+        int start = s->input_start;
+        if (msg == WM_KEYDOWN && wp == VK_HOME && GetKeyState(VK_CONTROL) >= 0) {
+            SendMessageW(hwnd, EM_SETSEL, start,
+                         GetKeyState(VK_SHIFT) < 0 ? MAX(start, (int) last) : start);
+            return 0;
+        }
+        if (msg == WM_KEYDOWN && wp == VK_LEFT && first == last
+                && (int) first <= start && GetKeyState(VK_SHIFT) >= 0) {
+            return 0;
+        }
+        if (msg == WM_CHAR && wp == 1) {
+            SendMessageW(hwnd, EM_SETSEL, start, -1);
+            return 0;
+        }
+        if (msg == WM_CHAR && (wp == 26 || wp == 127)) {
+            return 0;
+        }
+        bool back = (msg == WM_CHAR || msg == WM_KEYDOWN) && wp == VK_BACK;
+        bool remove = back || msg == WM_CUT || msg == WM_CLEAR
+                   || (msg == WM_CHAR && wp == 24)
+                   || (msg == WM_KEYDOWN && wp == VK_DELETE);
+        if (remove && ((int) first < start
+                || (back && first == last && (int) first == start))) {
+            return 0;
+        }
+        bool insert = msg == WM_PASTE || msg == WM_IME_STARTCOMPOSITION
+                   || msg == WM_IME_CHAR
+                   || (msg == WM_CHAR && (wp >= 32 || wp == 22 || wp == '\t'));
+        if (insert && (int) first < start) {
+            SendMessageW(hwnd, EM_SETSEL, GetWindowTextLengthW(hwnd), -1);
+        }
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
@@ -451,15 +596,14 @@ pane_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data
         const DRAWITEMSTRUCT *di = (void *) lp;
         HWND button = di->hwndItem;
         bool selected = button == t->sessions[t->active].tab;
-        bool primary = button == t->send;
         COLORREF bg = (di->itemState & ODS_SELECTED) ? c->pressed
-                    : primary ? c->accent : selected ? c->selected : c->background;
+                    : selected ? c->selected : c->background;
         RECT r = di->rcItem;
         HDC dc = di->hDC;
         FillRect(dc, &r, sc_fluent_brush(dc, bg));
         wchar_t label[32];
         GetWindowTextW(button, label, 32);
-        sc_fluent_text(dc, t->theme->body, primary ? c->on_accent : c->text,
+        sc_fluent_text(dc, t->theme->body, c->text,
                        r, label, DT_CENTER);
         if (selected) {
             r.top = r.bottom - MulDiv(2, t->theme->dpi, 96);
@@ -475,6 +619,13 @@ pane_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data
     }
     if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC
             || msg == WM_CTLCOLORLISTBOX) {
+        for (int i = 0; i < SC_TARGET_COUNT; ++i) {
+            if ((HWND) lp == t->sessions[i].log) {
+                SetTextColor((HDC) wp, RGB(240, 240, 240));
+                SetBkColor((HDC) wp, RGB(0, 0, 0));
+                return (LRESULT) GetStockObject(BLACK_BRUSH);
+            }
+        }
         SetTextColor((HDC) wp, c->text);
         SetBkColor((HDC) wp, c->surface);
         return (LRESULT) sc_fluent_brush((HDC) wp, c->surface);
@@ -484,22 +635,20 @@ pane_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data
         for (int i = 0; i < SC_TARGET_COUNT; ++i) {
             if (control == t->sessions[i].tab) {
                 select_tab(t, i);
-                SetFocus(t->sessions[i].input);
+                SetFocus(t->sessions[i].log);
                 return 0;
             }
         }
-        if (control == t->send) {
-            submit(t);
-        } else if (control == t->reset) {
-            struct session *s = &t->sessions[t->active];
+        struct session *s = &t->sessions[t->active];
+        if (control == t->reset) {
             stop(s);
-            append(s->log, L"[Shell reset]\r\n");
-            SetFocus(s->input);
+            append(s, L"[Shell reset]\r\n");
         } else if (control == t->clear) {
-            SetWindowTextW(t->sessions[t->active].log, L"");
+            clear_output(s);
         } else if (control == t->connect) {
             toggle_serial(t);
         }
+        SetFocus(s->log);
         return 0;
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
@@ -525,30 +674,32 @@ sc_terminal_create(HWND parent, struct sc_fluent_theme *theme) {
     if (!t->pane || !SetWindowSubclass(t->pane, pane_proc, 1, (DWORD_PTR) t)) {
         goto fail;
     }
+    const wchar_t *prompts[] = {L"> ", L"PS> ", L"Serial> "};
     const wchar_t *names[] = {L"CMD", L"PowerShell", L"Serial"};
     for (int i = 0; i < SC_TARGET_COUNT; ++i) {
         struct session *s = &t->sessions[i];
         // Redirected cmd.exe can exit on multibyte UTF-8 input (chcp 65001).
         s->codepage = i == SC_TARGET_CMD ? GetOEMCP() : CP_UTF8;
         s->tab = child(t, WC_BUTTON, names[i], BS_OWNERDRAW);
-        s->log = child(t, WC_EDIT, NULL, WS_VSCROLL | ES_MULTILINE
-                                      | ES_READONLY | ES_AUTOVSCROLL);
-        s->input = child(t, WC_EDIT, NULL, WS_BORDER | ES_AUTOHSCROLL);
-        if (!s->tab || !s->log || !s->input
-                || !SetWindowSubclass(s->input, input_proc, 1, (DWORD_PTR) t)) {
+        s->prompt = prompts[i];
+        s->log = child(t, WC_EDIT, s->prompt, WS_VSCROLL | ES_MULTILINE
+                                            | ES_AUTOVSCROLL | ES_WANTRETURN);
+        if (!s->tab || !s->log
+                || !SetWindowSubclass(s->log, input_proc, i, (DWORD_PTR) t)) {
             goto fail;
         }
-        SendMessageW(s->log, EM_SETLIMITTEXT, 160000, 0);
-        SendMessageW(s->input, EM_SETLIMITTEXT, 4095, 0);
-        SendMessageW(s->input, EM_SETCUEBANNER, TRUE, (LPARAM) L"Enter command");
+        s->input_start = wcslen(s->prompt);
+        SendMessageW(s->log, EM_SETSEL, s->input_start, -1);
+        SendMessageW(s->log, EM_SETLIMITTEXT, s->input_start + 4095, 0);
+        SendMessageW(s->log, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                     MAKELPARAM(8, 8));
     }
     t->reset = child(t, WC_BUTTON, L"Reset", BS_OWNERDRAW);
     t->clear = child(t, WC_BUTTON, L"Clear", BS_OWNERDRAW);
-    t->send = child(t, WC_BUTTON, L"Send", BS_OWNERDRAW);
     t->connect = child(t, WC_BUTTON, L"Open", BS_OWNERDRAW);
     t->port = child(t, WC_COMBOBOX, NULL, CBS_DROPDOWN | CBS_AUTOHSCROLL);
     t->baud = child(t, WC_COMBOBOX, NULL, CBS_DROPDOWNLIST);
-    if (!t->reset || !t->clear || !t->send || !t->connect || !t->port || !t->baud
+    if (!t->reset || !t->clear || !t->connect || !t->port || !t->baud
             || !SetTimer(t->pane, 1, 50, NULL)) {
         goto fail;
     }
@@ -582,7 +733,7 @@ sc_terminal_device(struct sc_terminal *t, const char *device) {
             struct session *s = &t->sessions[i];
             if (s->in) {
                 stop(s);
-                append(s->log, L"[Device changed, shell reset]\r\n");
+                append(s, L"[Device changed, shell reset]\r\n");
             }
         }
     }
@@ -592,7 +743,12 @@ void
 sc_terminal_destroy(struct sc_terminal *t) {
     if (t) {
         for (int i = 0; i < SC_TARGET_COUNT; ++i) {
-            stop(&t->sessions[i]);
+            struct session *s = &t->sessions[i];
+            stop(s);
+            free(s->draft);
+            for (int j = 0; j < s->count; ++j) {
+                free(s->history[j]);
+            }
         }
         if (t->pane) {
             DestroyWindow(t->pane);
