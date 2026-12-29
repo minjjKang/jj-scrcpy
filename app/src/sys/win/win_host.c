@@ -112,6 +112,8 @@ struct sc_win_host {
     size_t cmd_count;
     struct panel_drag drag;
     bool panel_expanded, terminal_expanded;
+    HWND root_toggle;
+    bool auto_root;
     HWND terminal_toggle;
     int panel_width, terminal_height;
     RECT panel_edge, terminal_edge;
@@ -447,8 +449,9 @@ layout(struct sc_win_host *h) {
         }
         int toggle_x = right - pad - button;
         int terminal_x = toggle_x - button - gap;
+        int root_x = terminal_x - button - gap;
         // Reserve a drag target between device actions and panel switches.
-        int group = MIN(terminal_x - px(h, compact ? 24 : 40),
+        int group = MIN(root_x - px(h, compact ? 24 : 40),
                         pad + px(h, 320) + 2 * (button + gap));
         int new_win_x = group - button;
         int refresh_x = new_win_x - button - gap;
@@ -456,6 +459,7 @@ layout(struct sc_win_host *h) {
         MoveWindow(h->combo_hwnd, pad, y, combo, px(h, 300), TRUE);
         MoveWindow(h->refresh_hwnd, refresh_x, y, button, button, TRUE);
         MoveWindow(h->new_win_hwnd, new_win_x, y, button, button, TRUE);
+        MoveWindow(h->root_toggle, root_x, y, button, button, TRUE);
         MoveWindow(h->terminal_toggle, terminal_x, y, button, button, TRUE);
         MoveWindow(h->toggle_hwnd, toggle_x, y, button, button, TRUE);
         InvalidateRect(h->bar_hwnd, NULL, FALSE);
@@ -797,10 +801,12 @@ draw_host_control(struct sc_win_host *h, const DRAWITEMSTRUCT *di) {
         }
         const wchar_t *glyph = btn == h->refresh_hwnd ? L"\ue72c"
                              : btn == h->new_win_hwnd ? L"\ue8a7"
+                             : btn == h->root_toggle ? L"\ue72e"
                              : btn == h->terminal_toggle ? L"\ue756"
                              : btn == h->toggle_hwnd ? L"\ue8a0"
                              : btn == h->add_hwnd ? L"\ue710" : NULL;
-        bool active = (btn == h->toggle_hwnd && h->panel_expanded)
+        bool active = (btn == h->root_toggle && h->auto_root)
+                   || (btn == h->toggle_hwnd && h->panel_expanded)
                    || (btn == h->terminal_toggle && h->terminal_expanded);
         draw_button(&h->theme, di, glyph, active, false, di->CtlID >= ID_CMD_BASE);
     }
@@ -840,6 +846,9 @@ bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 focus_canvas(h);
             } else if ((HWND) lp == h->toggle_hwnd && HIWORD(wp) == BN_CLICKED) {
                 toggle_panel(h, false);
+            } else if ((HWND) lp == h->root_toggle && HIWORD(wp) == BN_CLICKED) {
+                sc_push_window_event(SC_EVENT_UI_TOGGLE_AUTO_ROOT, h->id);
+                SetFocus(h->canvas_hwnd);
             } else if ((HWND) lp == h->terminal_toggle && HIWORD(wp) == BN_CLICKED) {
                 toggle_panel(h, true);
             }
@@ -2638,6 +2647,10 @@ sc_win_host_update(struct sc_win_host *h, const struct sc_adb_device_list *list,
     SendMessageW(h->combo_hwnd, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(h->combo_hwnd, NULL, TRUE);
 
+    if (h->auto_root != fsm->auto_root) {
+        h->auto_root = fsm->auto_root;
+        InvalidateRect(h->root_toggle, NULL, FALSE);
+    }
     h->connection = fsm->state;
     InvalidateRect(h->statusbar_hwnd, NULL, FALSE);
 }
@@ -2753,6 +2766,8 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
     h->new_win_hwnd = CreateWindowExW(0, WC_BUTTON, L"New window",
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
+    h->root_toggle = CreateWindowExW(0, WC_BUTTON, L"Auto Root",
+        child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
     h->terminal_toggle = CreateWindowExW(0, WC_BUTTON,
         h->terminal_expanded ? L"Hide terminal" : L"Show terminal",
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
@@ -2781,7 +2796,7 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->panel_mid_hwnd, NULL, instance, NULL);
 
     h->terminal = sc_terminal_create(h->hwnd, &h->theme);
-    if (!h->terminal_toggle || !h->terminal || !h->bar_hwnd
+    if (!h->root_toggle || !h->terminal_toggle || !h->terminal || !h->bar_hwnd
             || !h->canvas_hwnd || !h->panel_hwnd
             || !h->panel_mid_hwnd || !h->statusbar_hwnd
             || !h->combo_hwnd || !h->add_hwnd
@@ -2798,6 +2813,7 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
     track_control(h->combo_hwnd, &h->theme);
     track_control(h->refresh_hwnd, NULL);
     track_control(h->new_win_hwnd, NULL);
+    track_control(h->root_toggle, NULL);
     track_control(h->terminal_toggle, NULL);
     track_control(h->toggle_hwnd, NULL);
     track_control(h->add_hwnd, NULL);
@@ -2810,6 +2826,7 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
         CW_USEDEFAULT, CW_USEDEFAULT, h->hwnd, NULL, instance, NULL);
     add_tooltip(h, h->refresh_hwnd, L"Refresh and reconnect");
     add_tooltip(h, h->new_win_hwnd, L"New window");
+    add_tooltip(h, h->root_toggle, L"Auto Root (adb root before mirroring)");
     add_tooltip(h, h->terminal_toggle, L"Toggle terminal");
     add_tooltip(h, h->toggle_hwnd, L"Toggle command panel");
     add_tooltip(h, h->add_hwnd, L"Add command");

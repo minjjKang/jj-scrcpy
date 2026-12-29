@@ -4,6 +4,7 @@
 #include "common.h"
 
 #include <stdbool.h>
+#include "waiting_view.h"
 #include <stdint.h>
 #include <SDL3/SDL.h>
 #include <libavcodec/avcodec.h>
@@ -182,7 +183,7 @@ bool sc_screen_rebind(struct sc_screen *screen,
                       const struct sc_screen_bind_params *params);
 void sc_screen_enter_waiting(struct sc_screen *screen);
 #ifdef _WIN32
-void sc_screen_set_waiting_view(struct sc_screen *screen, bool connecting);
+void sc_screen_set_waiting_view(struct sc_screen *screen, enum sc_waiting_view view);
 #endif
 
 // initialize screen, create window, renderer and texture (window is hidden)

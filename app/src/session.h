@@ -12,7 +12,7 @@ struct sc_session;
 struct sc_session *sc_session_create(uint64_t generation, uint32_t window_id,
                                      const struct scrcpy_options *options,
                                      const char *serial);
-bool sc_session_start_server(struct sc_session *s);
+bool sc_session_start_server(struct sc_session *s, bool auto_root);
 bool sc_session_start_media(struct sc_session *s, struct sc_screen *screen);
 bool sc_session_bound(const struct sc_session *s);
 void sc_session_request_stop(struct sc_session *s);

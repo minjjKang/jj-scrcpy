@@ -458,7 +458,7 @@ open_window(struct sc_tray_app *app, const char *serial,
     }
 
     sc_win_host_set_status_bar(w->host, "Ready", false);
-    sc_screen_set_waiting_view(&w->screen, false);
+    sc_screen_set_waiting_view(&w->screen, SC_VIEW_IDLE);
     sc_win_host_set_commands(w->host, &app->adb_cmds);
     sc_win_host_update(w->host, &app->devices, &w->fsm);
 
@@ -502,7 +502,11 @@ update_devices(struct sc_tray_app *app, struct sc_adb_device_list *snapshot) {
     for (size_t i = 0; i < app->window_count; ++i) {
         struct sc_tray_window *w = app->windows[i];
         if (!w->closing && *w->fsm.target_serial) {
+            bool failed = w->fsm.root_failed;
             sc_reconnect_fsm_devices_updated(&w->fsm, &app->devices);
+            if (failed && !w->fsm.online) {
+                sc_screen_set_waiting_view(&w->screen, SC_VIEW_IDLE);
+            }
         }
     }
 
@@ -648,6 +652,15 @@ event_sdl_window_id(const SDL_Event *event) {
     }
 }
 
+static void
+update_waiting_view(struct sc_tray_window *w) {
+    enum sc_waiting_view view = w->fsm.root_failed ? SC_VIEW_ROOT_FAILED
+                              : w->fsm.rooting ? SC_VIEW_ROOTING
+                              : w->fsm.state == SC_FSM_CONNECTING
+                                ? SC_VIEW_CONNECTING : SC_VIEW_IDLE;
+    sc_screen_set_waiting_view(&w->screen, view);
+}
+
 static bool
 handle_event(struct sc_tray_app *app, SDL_Event *event) {
     uint32_t win_id = event->type >= SDL_EVENT_USER ? event->user.windowID : 0;
@@ -660,8 +673,7 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
         case SC_EVENT_UI_APPEARANCE_CHANGED: {
             struct sc_tray_window *w = find_window_by_id(app, win_id);
             if (w && !w->closing) {
-                sc_screen_set_waiting_view(&w->screen,
-                                           w->fsm.state == SC_FSM_CONNECTING);
+                update_waiting_view(w);
             }
             return false;
         }
@@ -705,6 +717,30 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
                 sc_mw_route_tray_device(info, count, serial);
             apply_route(app, route, serial, get_primary_window(app));
             free(serial);
+            break;
+        }
+        case SC_EVENT_UI_TOGGLE_AUTO_ROOT: {
+            struct sc_tray_window *w = find_window_by_id(app, win_id);
+            if (w && !w->closing) {
+                w->fsm.auto_root = !w->fsm.auto_root;
+                if (w->fsm.auto_root || w->fsm.state != SC_FSM_STREAMING) {
+                    sc_reconnect_fsm_reconnect_now(&w->fsm);
+                }
+            }
+            break;
+        }
+        case SC_EVENT_SESSION_ROOTING:
+        case SC_EVENT_SESSION_ROOT_FAILED: {
+            struct sc_tray_window *w = find_window_by_id(app, win_id);
+            if (w && w->fsm.state == SC_FSM_CONNECTING
+                    && gen == w->fsm.active_generation) {
+                if (event->type == SC_EVENT_SESSION_ROOTING) {
+                    w->fsm.rooting = true;
+                    update_waiting_view(w);
+                } else {
+                    sc_reconnect_fsm_root_failed(&w->fsm, gen);
+                }
+            }
             break;
         }
         case SC_EVENT_UI_RECONNECT: {
@@ -1148,10 +1184,12 @@ run_loop(struct sc_tray_app *app, int smoke_ms) {
             struct sc_fsm_action a = sc_reconnect_fsm_poll(&w->fsm, now);
             switch (a.type) {
                 case SC_FSM_ACTION_START:
-                    sc_screen_set_waiting_view(&w->screen, true);
+                    update_waiting_view(w);
                     w->session = sc_session_create(a.generation, w->id,
                                                    app->opts, a.serial);
-                    if (!w->session || !sc_session_start_server(w->session)) {
+                    if (!w->session
+                            || !sc_session_start_server(w->session,
+                                                        w->fsm.auto_root)) {
                         sc_reconnect_fsm_session_failed(&w->fsm, a.generation,
                                                         now);
                     }
@@ -1161,14 +1199,14 @@ run_loop(struct sc_tray_app *app, int smoke_ms) {
                     if (w->session) {
                         sc_session_request_stop(w->session);
                         sc_screen_detach(&w->screen);
-                        sc_screen_set_waiting_view(&w->screen, false);
+                        update_waiting_view(w);
                         release_gamepad_ref(app, w);
                         sc_session_retirement_submit(&app->retirement,
                                                      w->session, a.generation,
                                                      w->id);
                         w->session = NULL;
                     } else {
-                        sc_screen_set_waiting_view(&w->screen, false);
+                        update_waiting_view(w);
                         sc_reconnect_fsm_session_retired(&w->fsm, a.generation);
                     }
                     dirty = true;

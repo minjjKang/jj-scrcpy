@@ -277,7 +277,8 @@ enum {
 
 SDL_Texture *
 sc_fluent_waiting_texture(SDL_Renderer *renderer, UINT dpi,
-                          const struct sc_fluent_colors *c, bool connecting) {
+                          const struct sc_fluent_colors *c,
+                          enum sc_waiting_view view) {
     int w = MulDiv(VIEW_WIDTH, dpi, 96), h = MulDiv(VIEW_HEIGHT, dpi, 96);
     BITMAPINFO bmi = {
         .bmiHeader = {
@@ -303,17 +304,31 @@ sc_fluent_waiting_texture(SDL_Renderer *renderer, UINT dpi,
     HFONT body = make_font(dpi, L"Segoe UI", 14, FW_NORMAL);
     rc.top = MulDiv(TITLE_TOP, dpi, 96);
     rc.bottom = MulDiv(TITLE_BOTTOM, dpi, 96);
-    sc_fluent_text(dc, title, c->text, rc,
-                   connecting ? L"Connecting\u2026" : L"Connect a device", DT_CENTER);
+    static const struct {
+        const wchar_t *title, *line1, *line2;
+    } messages[] = {
+        [SC_VIEW_IDLE] = {
+            L"Connect a device", L"Enable USB debugging on your phone,",
+            L"then connect it to this PC.",
+        },
+        [SC_VIEW_CONNECTING] = {
+            L"Connecting\u2026", L"Starting screen mirroring.",
+            L"Allow access on your phone if prompted.",
+        },
+        [SC_VIEW_ROOTING] = {
+            L"rooting...", L"Waiting for ADB root access.", L"",
+        },
+        [SC_VIEW_ROOT_FAILED] = {
+            L"Auto Root failed", L"Could not verify ADB root access.",
+            L"Reconnect or turn off Auto Root.",
+        },
+    };
+    sc_fluent_text(dc, title, c->text, rc, messages[view].title, DT_CENTER);
     rc.top = MulDiv(191, dpi, 96);
     rc.bottom = MulDiv(211, dpi, 96);
-    sc_fluent_text(dc, body, c->secondary, rc,
-                   connecting ? L"Starting screen mirroring."
-                              : L"Enable USB debugging on your phone,", DT_CENTER);
+    sc_fluent_text(dc, body, c->secondary, rc, messages[view].line1, DT_CENTER);
     OffsetRect(&rc, 0, MulDiv(20, dpi, 96));
-    sc_fluent_text(dc, body, c->secondary, rc,
-                   connecting ? L"Allow access on your phone if prompted."
-                              : L"then connect it to this PC.", DT_CENTER);
+    sc_fluent_text(dc, body, c->secondary, rc, messages[view].line2, DT_CENTER);
     GdiFlush();
 
     SDL_Texture *tex = NULL;

@@ -108,7 +108,7 @@ scrcpy(struct scrcpy_options *options) {
     // SDL
     sc_sdl_set_hints(options->render_driver, options->disable_screensaver);
 
-    if (!sc_session_start_server(s)) {
+    if (!sc_session_start_server(s, false)) {
         goto end;
     }
 

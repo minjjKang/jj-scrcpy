@@ -210,8 +210,17 @@ sc_controller_on_ended(struct sc_controller *controller, bool error,
 }
 
 static void
-sc_server_on_connection_failed(struct sc_server *server, void *userdata) {
+sc_server_on_rooting(struct sc_server *server, void *userdata) {
     (void) server;
+    notify_session(userdata, 0, SC_EVENT_SESSION_ROOTING);
+}
+
+static void
+sc_server_on_connection_failed(struct sc_server *server, void *userdata) {
+    if (server->root_failed) {
+        notify_session(userdata, 0, SC_EVENT_SESSION_ROOT_FAILED);
+        return;
+    }
 
     notify_session(userdata, SC_EVENT_SERVER_CONNECTION_FAILED,
                        SC_EVENT_SESSION_FAILED);
@@ -327,12 +336,13 @@ sc_session_create(uint64_t generation, uint32_t window_id,
 }
 
 bool
-sc_session_start_server(struct sc_session *s) {
+sc_session_start_server(struct sc_session *s, bool auto_root) {
     const struct scrcpy_options *options = &s->options;
     uint32_t scid = scrcpy_generate_scid();
 
     struct sc_server_params params = {
         .scid = scid,
+        .auto_root = auto_root,
         .adb_tracked = s->generation != 0,
         .req_serial = options->serial,
         .select_usb = options->select_usb,
@@ -397,6 +407,7 @@ sc_session_start_server(struct sc_session *s) {
     };
 
     static const struct sc_server_callbacks cbs = {
+        .on_rooting = sc_server_on_rooting,
         .on_connection_failed = sc_server_on_connection_failed,
         .on_connected = sc_server_on_connected,
         .on_disconnected = sc_server_on_disconnected,

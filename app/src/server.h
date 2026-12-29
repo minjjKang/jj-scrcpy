@@ -21,6 +21,7 @@ struct sc_server_info {
 struct sc_server_params {
     uint32_t scid;
     bool adb_tracked;
+    bool auto_root;
     const char *req_serial;
     enum sc_log_level log_level;
     enum sc_codec video_codec;
@@ -95,6 +96,7 @@ struct sc_server {
     sc_cond cond_stopped;
     bool stopped;
 
+    bool root_failed;
     struct sc_intr intr;
     struct sc_adb_tunnel tunnel;
 
@@ -107,6 +109,8 @@ struct sc_server {
 };
 
 struct sc_server_callbacks {
+    void (*on_rooting)(struct sc_server *server, void *userdata);
+
     /**
      * Called when the server failed to connect
      *

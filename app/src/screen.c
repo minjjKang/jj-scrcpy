@@ -1572,7 +1572,7 @@ sc_screen_convert_window_to_frame_coords(struct sc_screen *screen,
 
 #ifdef _WIN32
 void
-sc_screen_set_waiting_view(struct sc_screen *screen, bool connecting) {
+sc_screen_set_waiting_view(struct sc_screen *screen, enum sc_waiting_view view) {
     if (!screen->waiting && screen->window_shown) {
         return;
     }
@@ -1584,7 +1584,7 @@ sc_screen_set_waiting_view(struct sc_screen *screen, bool connecting) {
     };
     UINT dpi = sc_fluent_dpi(screen->native_hwnd);
     SDL_Texture *tex = sc_fluent_waiting_texture(screen->renderer, dpi,
-                                                 &colors, connecting);
+                                                 &colors, view);
     if (tex) {
         SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
         screen->status_tex = tex;

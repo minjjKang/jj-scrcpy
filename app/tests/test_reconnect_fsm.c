@@ -45,6 +45,27 @@ main(void) {
         assert(!f.failures && a.type == SC_FSM_ACTION_START);
         assert(a.generation == gen && !strcmp(a.serial, "one"));
     }
+    // An adbd restart must not cancel the in-flight root verification.
+    assert(!f.auto_root);
+    f.auto_root = true;
+    f.rooting = true;
+    sc_reconnect_fsm_devices_updated(&f, &empty);
+    assert(sc_reconnect_fsm_poll(&f, now).type == SC_FSM_ACTION_NONE);
+    sc_reconnect_fsm_devices_updated(&f, &list);
+    sc_reconnect_fsm_root_failed(&f, gen - 1);
+    assert(f.rooting && !f.root_failed);
+    sc_reconnect_fsm_root_failed(&f, gen);
+    assert(!f.rooting && f.root_failed);
+    assert(sc_reconnect_fsm_poll(&f, now).type == SC_FSM_ACTION_RETIRE);
+    sc_reconnect_fsm_session_retired(&f, gen);
+    sc_reconnect_fsm_devices_updated(&f, &list);
+    assert(sc_reconnect_fsm_next_deadline(&f) == INT64_MAX);
+    f.auto_root = false;
+    sc_reconnect_fsm_reconnect_now(&f);
+    a = sc_reconnect_fsm_poll(&f, now);
+    assert(!f.root_failed && a.type == SC_FSM_ACTION_START);
+    gen = a.generation;
+
     int delays[] = {500, 1000, 2000, 4000, 8000, 8000, 8000};
     for (size_t i = 0; i < ARRAY_LEN(delays); ++i) {
         sc_reconnect_fsm_session_failed(&f, gen, now);

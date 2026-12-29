@@ -4,6 +4,7 @@
 
 static void
 reset_retry(struct sc_reconnect_fsm *f) {
+    f->root_failed = false;
     f->failures = 0;
     f->next_retry_at = 0;
 }
@@ -16,6 +17,7 @@ active(const struct sc_reconnect_fsm *f) {
 static void
 retire(struct sc_reconnect_fsm *f) {
     if (active(f)) {
+        f->rooting = false;
         f->state = SC_FSM_RETIRING;
         f->retire_pending = true;
     }
@@ -44,7 +46,8 @@ sc_reconnect_fsm_devices_updated(struct sc_reconnect_fsm *f,
     }
     if (online && !f->online) {
         reset_retry(f);
-    } else if (!online) {
+    } else if (!online && !f->rooting) {
+        f->root_failed = false;
         retire(f);
     }
     f->online = online;
@@ -101,8 +104,17 @@ sc_reconnect_fsm_request_exit(struct sc_reconnect_fsm *f) {
 }
 
 void
+sc_reconnect_fsm_root_failed(struct sc_reconnect_fsm *f, uint64_t gen) {
+    if (gen == f->active_generation && f->state == SC_FSM_CONNECTING) {
+        f->root_failed = f->online;
+        retire(f);
+    }
+}
+
+void
 sc_reconnect_fsm_session_connected(struct sc_reconnect_fsm *f, uint64_t gen) {
     if (gen == f->active_generation && f->state == SC_FSM_CONNECTING) {
+        f->rooting = false;
         f->state = SC_FSM_STREAMING;
         reset_retry(f);
     }
@@ -144,6 +156,7 @@ sc_reconnect_fsm_session_retired(struct sc_reconnect_fsm *f, uint64_t gen) {
 sc_tick
 sc_reconnect_fsm_next_deadline(const struct sc_reconnect_fsm *f) {
     return f->state == SC_FSM_WAITING && f->online && !f->hidden_in_tray
+            && !f->root_failed
          ? f->next_retry_at : INT64_MAX;
 }
 

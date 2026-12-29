@@ -670,6 +670,36 @@ sc_adb_select_device(struct sc_intr *intr,
     return true;
 }
 
+int
+sc_adb_check_root(struct sc_intr *intr, const char *serial) {
+    const char *const argv[] = SC_ADB_COMMAND("-s", serial, "shell", "id", "-u");
+    sc_pipe out;
+    sc_pid pid = sc_adb_execute_p(argv, SC_ADB_NO_STDERR, &out);
+    if (pid == SC_PROCESS_NONE) {
+        return -1;
+    }
+    char buf[32];
+    ssize_t n = sc_pipe_read_all_intr(intr, pid, out, buf, sizeof(buf) - 1);
+    sc_pipe_close(out);
+    if (!process_check_success_intr(intr, pid, "adb shell id", SC_ADB_SILENT)
+            || n <= 0) {
+        return -1;
+    }
+    buf[n] = '\0';
+    size_t digits = strspn(buf, "0123456789");
+    if (!digits || digits + strspn(buf + digits, "\r\n") != (size_t) n) {
+        return -1;
+    }
+    return digits == 1 && buf[0] == '0';
+}
+
+bool
+sc_adb_root(struct sc_intr *intr, const char *serial) {
+    const char *const argv[] = SC_ADB_COMMAND("-s", serial, "root");
+    sc_pid pid = sc_adb_execute(argv, 0);
+    return process_check_success_intr(intr, pid, "adb root", 0);
+}
+
 char *
 sc_adb_getprop(struct sc_intr *intr, const char *serial, const char *prop,
                unsigned flags) {

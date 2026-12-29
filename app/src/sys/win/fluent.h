@@ -2,6 +2,7 @@
 #define SC_FLUENT_H
 
 #include <stdbool.h>
+#include "waiting_view.h"
 #include <winsock2.h>
 #include <windows.h>
 #include <SDL3/SDL.h>
@@ -35,7 +36,7 @@ void sc_fluent_text(HDC dc, HFONT font, COLORREF color, RECT rect,
 
 SDL_Texture *sc_fluent_waiting_texture(SDL_Renderer *renderer, UINT dpi,
                                        const struct sc_fluent_colors *colors,
-                                       bool connecting);
+                                       enum sc_waiting_view view);
 void sc_fluent_render_waiting(SDL_Renderer *renderer, SDL_Texture *texture);
 
 #endif

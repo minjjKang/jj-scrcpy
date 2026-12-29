@@ -5,9 +5,9 @@
 
 static void
 check_waiting_view(SDL_Renderer *renderer, SDL_Surface *output, UINT dpi,
-                   struct sc_fluent_colors colors, bool connecting) {
+                   struct sc_fluent_colors colors, enum sc_waiting_view view) {
     SDL_Texture *texture = sc_fluent_waiting_texture(renderer, dpi, &colors,
-                                                     connecting);
+                                                     view);
     assert(texture);
     assert(texture->w == MulDiv(300, dpi, 96));
     assert(texture->h == MulDiv(236, dpi, 96));
@@ -39,7 +39,7 @@ check_compact_view(void) {
         .text = RGB(0, 0, 0),
         .secondary = RGB(60, 60, 60),
     };
-    SDL_Texture *texture = sc_fluent_waiting_texture(renderer, 96, &colors, false);
+    SDL_Texture *texture = sc_fluent_waiting_texture(renderer, 96, &colors, SC_VIEW_IDLE);
     assert(texture);
     assert(SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255));
     assert(SDL_RenderClear(renderer));
@@ -79,12 +79,14 @@ main(int argc, char *argv[]) {
     struct sc_fluent_colors colors = sc_fluent_colors();
     colors.dark = false;
     colors.canvas = RGB(247, 249, 251);
-    check_waiting_view(renderer, output, 96, colors, false);
-    check_waiting_view(renderer, output, 120, colors, true);
+    check_waiting_view(renderer, output, 96, colors, SC_VIEW_IDLE);
+    check_waiting_view(renderer, output, 120, colors, SC_VIEW_CONNECTING);
+    check_waiting_view(renderer, output, 96, colors, SC_VIEW_ROOTING);
+    check_waiting_view(renderer, output, 96, colors, SC_VIEW_ROOT_FAILED);
     colors.dark = true;
     colors.canvas = RGB(32, 34, 39);
-    check_waiting_view(renderer, output, 144, colors, false);
-    check_waiting_view(renderer, output, 192, colors, true);
+    check_waiting_view(renderer, output, 144, colors, SC_VIEW_IDLE);
+    check_waiting_view(renderer, output, 192, colors, SC_VIEW_CONNECTING);
 
     SDL_DestroyRenderer(renderer);
     SDL_DestroySurface(output);

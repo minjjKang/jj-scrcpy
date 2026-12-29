@@ -550,6 +550,7 @@ sc_server_init(struct sc_server *server, const struct sc_server_params *params,
               const struct sc_server_callbacks *cbs, void *cbs_userdata) {
     // The allocated data in params (const char *) must remain valid until the
     // end of the program
+    server->root_failed = false;
     server->params = *params;
 
     bool ok = sc_mutex_init(&server->mutex);
@@ -960,6 +961,33 @@ sc_server_kill_adb_if_requested(struct sc_server *server) {
     }
 }
 
+static bool
+ensure_root(struct sc_server *server) {
+    struct sc_intr *intr = &server->intr;
+    const char *serial = server->serial;
+    int root = sc_adb_check_root(intr, serial);
+    if (root != 0) {
+        return root > 0;
+    }
+
+    server->cbs->on_rooting(server, server->cbs_userdata);
+    if (!sc_adb_root(intr, serial)) {
+        return false;
+    }
+
+    // adbd may disappear while restarting. A successful command alone
+    // does not guarantee that the new shell has root privileges.
+    for (unsigned i = 0; i < 20; ++i) {
+        if (!sc_server_sleep(server, sc_tick_now() + SC_TICK_FROM_MS(250))) {
+            return false;
+        }
+        if (sc_adb_check_root(intr, serial) == 1) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static int
 run_server(void *data) {
     struct sc_server *server = data;
@@ -1059,6 +1087,11 @@ run_server(void *data) {
     const char *serial = server->serial;
     assert(serial);
     LOGD("Device serial: %s", serial);
+
+    if (params->auto_root && !ensure_root(server)) {
+        server->root_failed = true;
+        goto error_connection_failed;
+    }
 
     ok = push_server(&server->intr, serial);
     if (!ok) {

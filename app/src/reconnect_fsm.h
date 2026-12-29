@@ -32,6 +32,9 @@ struct sc_reconnect_fsm {
     uint64_t active_generation;
     unsigned failures;
     sc_tick next_retry_at;
+    bool auto_root;
+    bool rooting;
+    bool root_failed;
     bool online;
     bool hidden_in_tray;
     bool exiting;
@@ -48,6 +51,7 @@ void sc_reconnect_fsm_reconnect_now(struct sc_reconnect_fsm *f);
 void sc_reconnect_fsm_hide_to_tray(struct sc_reconnect_fsm *f);
 void sc_reconnect_fsm_show_from_tray(struct sc_reconnect_fsm *f);
 void sc_reconnect_fsm_request_exit(struct sc_reconnect_fsm *f);
+void sc_reconnect_fsm_root_failed(struct sc_reconnect_fsm *f, uint64_t gen);
 void sc_reconnect_fsm_session_connected(struct sc_reconnect_fsm *f, uint64_t gen);
 void sc_reconnect_fsm_session_failed(struct sc_reconnect_fsm *f, uint64_t gen,
                                      sc_tick now);

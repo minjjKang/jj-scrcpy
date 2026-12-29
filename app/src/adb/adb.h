@@ -39,6 +39,13 @@ struct sc_adb_device_selector {
 sc_pid
 sc_adb_execute(const char *const argv[], unsigned flags);
 
+// Returns 1 for root, 0 for an unprivileged shell, -1 on error.
+int
+sc_adb_check_root(struct sc_intr *intr, const char *serial);
+
+bool
+sc_adb_root(struct sc_intr *intr, const char *serial);
+
 bool
 sc_adb_start_server(struct sc_intr *intr, unsigned flags);
 
