@@ -106,7 +106,7 @@ struct sc_win_host {
     uint32_t id;
     HWND hwnd, bar_hwnd, canvas_hwnd, combo_hwnd, tooltip_hwnd;
     HWND minimize, maximize, close_btn;
-    HWND refresh_hwnd, new_win_hwnd, toggle_hwnd, statusbar_hwnd;
+    HWND refresh_hwnd, toggle_hwnd, statusbar_hwnd;
     HWND panel_hwnd, panel_mid_hwnd, panel_title_hwnd, panel_empty_hwnd, add_hwnd;
     struct cmd_ui_item *cmd_items;
     size_t cmd_count;
@@ -452,13 +452,11 @@ layout(struct sc_win_host *h) {
         int root_x = terminal_x - button - gap;
         // Reserve a drag target between device actions and panel switches.
         int group = MIN(root_x - px(h, compact ? 24 : 40),
-                        pad + px(h, 320) + 2 * (button + gap));
-        int new_win_x = group - button;
-        int refresh_x = new_win_x - button - gap;
+                        pad + px(h, 320) + button + gap);
+        int refresh_x = group - button;
         int combo = MAX(1, refresh_x - gap - pad);
         MoveWindow(h->combo_hwnd, pad, y, combo, px(h, 300), TRUE);
         MoveWindow(h->refresh_hwnd, refresh_x, y, button, button, TRUE);
-        MoveWindow(h->new_win_hwnd, new_win_x, y, button, button, TRUE);
         MoveWindow(h->root_toggle, root_x, y, button, button, TRUE);
         MoveWindow(h->terminal_toggle, terminal_x, y, button, button, TRUE);
         MoveWindow(h->toggle_hwnd, toggle_x, y, button, button, TRUE);
@@ -800,7 +798,6 @@ draw_host_control(struct sc_win_host *h, const DRAWITEMSTRUCT *di) {
             return TRUE;
         }
         const wchar_t *glyph = btn == h->refresh_hwnd ? L"\ue72c"
-                             : btn == h->new_win_hwnd ? L"\ue8a7"
                              : btn == h->root_toggle ? L"\ue72e"
                              : btn == h->terminal_toggle ? L"\ue756"
                              : btn == h->toggle_hwnd ? L"\ue8a0"
@@ -840,9 +837,6 @@ bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             } else if ((HWND) lp == h->refresh_hwnd && HIWORD(wp) == BN_CLICKED) {
                 sc_push_window_event(SC_EVENT_UI_RECONNECT, h->id);
-                focus_canvas(h);
-            } else if ((HWND) lp == h->new_win_hwnd && HIWORD(wp) == BN_CLICKED) {
-                sc_push_window_event(SC_EVENT_UI_NEW_WINDOW, h->id);
                 focus_canvas(h);
             } else if ((HWND) lp == h->toggle_hwnd && HIWORD(wp) == BN_CLICKED) {
                 toggle_panel(h, false);
@@ -2764,8 +2758,6 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
         0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
     h->refresh_hwnd = CreateWindowExW(0, WC_BUTTON, L"Reconnect",
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
-    h->new_win_hwnd = CreateWindowExW(0, WC_BUTTON, L"New window",
-        child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
     h->root_toggle = CreateWindowExW(0, WC_BUTTON, L"Auto Root",
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
     h->terminal_toggle = CreateWindowExW(0, WC_BUTTON,
@@ -2800,7 +2792,7 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
             || !h->canvas_hwnd || !h->panel_hwnd
             || !h->panel_mid_hwnd || !h->statusbar_hwnd
             || !h->combo_hwnd || !h->add_hwnd
-            || !h->refresh_hwnd || !h->new_win_hwnd || !h->toggle_hwnd
+            || !h->refresh_hwnd || !h->toggle_hwnd
             || !h->panel_title_hwnd || !h->panel_empty_hwnd) {
         goto fail;
     }
@@ -2812,7 +2804,6 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
     theme_scrollbars(h->panel_mid_hwnd, &h->theme.colors);
     track_control(h->combo_hwnd, &h->theme);
     track_control(h->refresh_hwnd, NULL);
-    track_control(h->new_win_hwnd, NULL);
     track_control(h->root_toggle, NULL);
     track_control(h->terminal_toggle, NULL);
     track_control(h->toggle_hwnd, NULL);
@@ -2825,7 +2816,6 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
         WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
         CW_USEDEFAULT, CW_USEDEFAULT, h->hwnd, NULL, instance, NULL);
     add_tooltip(h, h->refresh_hwnd, L"Refresh and reconnect");
-    add_tooltip(h, h->new_win_hwnd, L"New window");
     add_tooltip(h, h->root_toggle, L"Auto Root (adb root before mirroring)");
     add_tooltip(h, h->terminal_toggle, L"Toggle terminal");
     add_tooltip(h, h->toggle_hwnd, L"Toggle command panel");
