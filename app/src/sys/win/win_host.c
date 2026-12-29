@@ -321,12 +321,19 @@ layout_panel_contents(struct sc_win_host *h) {
     int outer_x = pad + 1;
     int outer_w = MAX(1, pw - pad * 2 - 1);
 
-    int button = px(h, 30);
-    int title_w = outer_w - button;
+    bool compact = pw < px(h, 180);
+    int button = px(h, compact ? 26 : 30);
+    int button_y = (header - button) / 2;
+    int right = pw - (compact ? pad_v : pad);
+    int root_x = right - button;
+    if (h->cmd_count) {
+        root_x -= button + px(h, 2);
+    }
+    int title_w = MAX(1, root_x - outer_x);
     MoveWindow(h->panel_title_hwnd, outer_x, 0, title_w, header, TRUE);
+    MoveWindow(h->root_toggle, root_x, button_y, button, button, TRUE);
     ShowWindow(h->add_hwnd, h->cmd_count ? SW_SHOW : SW_HIDE);
-    MoveWindow(h->add_hwnd, outer_x + title_w, (header - button) / 2,
-               button, button, TRUE);
+    MoveWindow(h->add_hwnd, right - button, button_y, button, button, TRUE);
 
     size_t top_n = 0, mid_n = 0, bot_n = 0;
     int top_items_h = zone_items_height(h, SC_CMD_PIN_TOP, &top_n);
@@ -449,15 +456,13 @@ layout(struct sc_win_host *h) {
         }
         int toggle_x = right - pad - button;
         int terminal_x = toggle_x - button - gap;
-        int root_x = terminal_x - button - gap;
         // Reserve a drag target between device actions and panel switches.
-        int group = MIN(root_x - px(h, compact ? 24 : 40),
+        int group = MIN(terminal_x - px(h, compact ? 24 : 40),
                         pad + px(h, 320) + button + gap);
         int refresh_x = group - button;
         int combo = MAX(1, refresh_x - gap - pad);
         MoveWindow(h->combo_hwnd, pad, y, combo, px(h, 300), TRUE);
         MoveWindow(h->refresh_hwnd, refresh_x, y, button, button, TRUE);
-        MoveWindow(h->root_toggle, root_x, y, button, button, TRUE);
         MoveWindow(h->terminal_toggle, terminal_x, y, button, button, TRUE);
         MoveWindow(h->toggle_hwnd, toggle_x, y, button, button, TRUE);
         InvalidateRect(h->bar_hwnd, NULL, FALSE);
@@ -840,9 +845,6 @@ bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 focus_canvas(h);
             } else if ((HWND) lp == h->toggle_hwnd && HIWORD(wp) == BN_CLICKED) {
                 toggle_panel(h, false);
-            } else if ((HWND) lp == h->root_toggle && HIWORD(wp) == BN_CLICKED) {
-                sc_push_window_event(SC_EVENT_UI_TOGGLE_AUTO_ROOT, h->id);
-                SetFocus(h->canvas_hwnd);
             } else if ((HWND) lp == h->terminal_toggle && HIWORD(wp) == BN_CLICKED) {
                 toggle_panel(h, true);
             }
@@ -1376,6 +1378,11 @@ panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         case WM_COMMAND:
             if (HIWORD(wp) == BN_CLICKED) {
+                if ((HWND) lp == h->root_toggle) {
+                    sc_push_window_event(SC_EVENT_UI_TOGGLE_AUTO_ROOT, h->id);
+                    focus_canvas(h);
+                    return 0;
+                }
                 if ((HWND) lp == h->add_hwnd || (HWND) lp == h->panel_empty_hwnd) {
                     sc_push_window_event(SC_EVENT_UI_ADD_ADB_CMD, h->id);
                     return 0;
@@ -2758,8 +2765,6 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
         0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
     h->refresh_hwnd = CreateWindowExW(0, WC_BUTTON, L"Reconnect",
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
-    h->root_toggle = CreateWindowExW(0, WC_BUTTON, L"Auto Root",
-        child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
     h->terminal_toggle = CreateWindowExW(0, WC_BUTTON,
         h->terminal_expanded ? L"Hide terminal" : L"Show terminal",
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
@@ -2779,6 +2784,8 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
             track_control(btn, NULL);
         }
     }
+    h->root_toggle = CreateWindowExW(0, WC_BUTTON, L"Auto Root",
+        child | BS_OWNERDRAW, 0, 0, 1, 1, h->panel_hwnd, NULL, instance, NULL);
     h->add_hwnd = CreateWindowExW(0, WC_BUTTON, L"Add command",
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->panel_hwnd, NULL, instance, NULL);
     h->panel_title_hwnd = CreateWindowExW(0, WC_STATIC, L"Commands",
