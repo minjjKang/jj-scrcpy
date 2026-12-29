@@ -7,6 +7,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+enum sc_cmd_target {
+    SC_TARGET_CMD,
+    SC_TARGET_POWERSHELL,
+    SC_TARGET_SERIAL,
+    SC_TARGET_COUNT,
+};
+
 enum sc_cmd_kind {
     SC_CMD_KIND_COMMAND = 0,
     SC_CMD_KIND_SEPARATOR = 1,
@@ -22,6 +29,7 @@ struct sc_custom_adb_cmd {
     char name[128];
     char command[4096];
     enum sc_cmd_kind kind;
+    enum sc_cmd_target target;
     enum sc_cmd_pin pin;
 };
 
@@ -94,6 +102,9 @@ void
 sc_adb_cmds_free_argv(char **argv, size_t argc);
 
 #ifdef _WIN32
+wchar_t *
+sc_adb_cmds_environment(const char *serial);
+
 bool
 sc_adb_cmds_load(struct sc_custom_adb_cmd_list *out);
 

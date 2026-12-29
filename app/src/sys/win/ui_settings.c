@@ -74,6 +74,16 @@ sc_ui_settings_parse(const char *text, struct sc_ui_settings *out) {
             if (parse_int_strict(val, &parsed)) {
                 h = parsed;
             }
+        } else if (strcmp(key, "terminal_collapsed") == 0) {
+            out->terminal_collapsed = !strcmp(val, "1");
+        } else if (strcmp(key, "panel_width_dip") == 0) {
+            if (parse_int_strict(val, &parsed) && parsed <= SC_UI_MAX_DIM) {
+                out->panel_width_dip = parsed;
+            }
+        } else if (strcmp(key, "terminal_height_dip") == 0) {
+            if (parse_int_strict(val, &parsed) && parsed <= SC_UI_MAX_DIM) {
+                out->terminal_height_dip = parsed;
+            }
         } else if (strcmp(key, "panel_expanded") == 0) {
             if (strcmp(val, "1") == 0) {
                 out->panel_expanded = true;
@@ -110,8 +120,10 @@ sc_ui_settings_serialize(const struct sc_ui_settings *s) {
             return NULL;
         }
     }
-    snprintf(line, sizeof(line), "panel_expanded=%d\n",
-             s->panel_expanded ? 1 : 0);
+    snprintf(line, sizeof(line), "panel_expanded=%d\nterminal_collapsed=%d\n"
+             "panel_width_dip=%d\nterminal_height_dip=%d\n",
+             s->panel_expanded, s->terminal_collapsed,
+             s->panel_width_dip, s->terminal_height_dip);
     if (!sc_strbuf_append_str(&buf, line)) {
         free(buf.s);
         return NULL;

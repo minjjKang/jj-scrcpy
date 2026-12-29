@@ -16,6 +16,9 @@ main(int argc, char *argv[]) {
         .window_h = 900,
         .has_window_size = true,
         .panel_expanded = true,
+        .terminal_collapsed = true,
+        .panel_width_dip = 282,
+        .terminal_height_dip = 237,
     };
     char *data = sc_ui_settings_serialize(&s);
     assert(data != NULL);
@@ -28,10 +31,16 @@ main(int argc, char *argv[]) {
     assert(parsed.window_h == 900);
     assert(parsed.panel_expanded);
 
+    assert(parsed.terminal_collapsed);
+    assert(parsed.panel_width_dip == 282);
+    assert(parsed.terminal_height_dip == 237);
+
     // Defaults on empty input
     assert(sc_ui_settings_parse("", &parsed));
     assert(!parsed.has_window_size);
     assert(!parsed.panel_expanded);
+
+    assert(!parsed.terminal_collapsed);
 
     // Reject invalid/tiny/negative dimensions while keeping valid panel state
     assert(sc_ui_settings_parse(

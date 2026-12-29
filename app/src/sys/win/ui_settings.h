@@ -10,6 +10,9 @@ struct sc_ui_settings {
     int window_h;
     bool has_window_size;
     bool panel_expanded;
+    bool terminal_collapsed;
+    int panel_width_dip;
+    int terminal_height_dip;
 };
 
 bool

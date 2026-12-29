@@ -122,11 +122,12 @@ append_escaped(struct sc_strbuf *buf, const char *s) {
 }
 
 static void
-unescape_field(char *dst, size_t dst_size, const char *src, size_t src_len) {
+unescape_field(char *dst, size_t dst_size, const char *src,
+               size_t src_len, bool migrate) {
     size_t i = 0, n = 0;
     while (i < src_len && n + 1 < dst_size) {
         // Migrate old device placeholders when reading saved commands.
-        if (src[i] == '%' && dst_size - n > 5) {
+        if (migrate && src[i] == '%' && dst_size - n > 5) {
             size_t left = src_len - i;
             if (left >= 16 && !strncasecmp(src + i, "%ANDROID_SERIAL%", 16)) {
                 i += 16;
@@ -286,6 +287,7 @@ sc_adb_cmds_update(struct sc_custom_adb_cmd_list *list, size_t index,
     struct sc_custom_adb_cmd item = {
         .kind = SC_CMD_KIND_COMMAND,
         .pin = list->items[index].pin,
+        .target = list->items[index].target,
     };
     trim_name(item.name, sizeof(item.name), name);
     if (!*item.name || !normalize_command(item.command, sizeof(item.command),
@@ -404,6 +406,14 @@ sc_adb_cmds_parse(const char *text, struct sc_custom_adb_cmd_list *out) {
             if (!tab1) {
                 continue;
             }
+            enum sc_cmd_target target = SC_TARGET_CMD;
+            if (tab1 - tag >= 3 && !memcmp(tag, "ps:", 3)) {
+                target = SC_TARGET_POWERSHELL;
+                tag += 3;
+            } else if (tab1 - tag >= 7 && !memcmp(tag, "serial:", 7)) {
+                target = SC_TARGET_SERIAL;
+                tag += 7;
+            }
             size_t pin_len = (size_t) (tab1 - tag);
             enum sc_cmd_pin pin = SC_CMD_PIN_NONE;
             if (!parse_pin(tag, pin_len, &pin)) {
@@ -424,8 +434,11 @@ sc_adb_cmds_parse(const char *text, struct sc_custom_adb_cmd_list *out) {
             }
             memcpy(name, name_p, name_len);
             name[name_len] = '\0';
-            unescape_field(cmd, sizeof(cmd), tab2 + 1, raw_cmd_len);
-            sc_adb_cmds_add_ex(out, name, cmd, pin);
+            unescape_field(cmd, sizeof(cmd), tab2 + 1, raw_cmd_len,
+                           target == SC_TARGET_CMD);
+            if (sc_adb_cmds_add_ex(out, name, cmd, pin)) {
+                out->items[out->count - 1].target = target;
+            }
             continue;
         }
         // Legacy 2-column format: <name>\t<escaped_cmd>
@@ -442,7 +455,7 @@ sc_adb_cmds_parse(const char *text, struct sc_custom_adb_cmd_list *out) {
         }
         memcpy(name, line, name_len);
         name[name_len] = '\0';
-        unescape_field(cmd, sizeof(cmd), tab + 1, raw_cmd_len);
+        unescape_field(cmd, sizeof(cmd), tab + 1, raw_cmd_len, true);
         sc_adb_cmds_add_ex(out, name, cmd, SC_CMD_PIN_NONE);
     }
     return true;
@@ -475,7 +488,10 @@ sc_adb_cmds_serialize(const struct sc_custom_adb_cmd_list *list) {
         if (!*name || !normalize_command(cmd, sizeof(cmd), it->command)) {
             continue;
         }
-        if (!sc_strbuf_append_str(&buf, "@cmd:")
+        const char *prefix = it->target == SC_TARGET_POWERSHELL ? "@cmd:ps:"
+                           : it->target == SC_TARGET_SERIAL ? "@cmd:serial:"
+                           : "@cmd:";
+        if (!sc_strbuf_append_str(&buf, prefix)
                 || !sc_strbuf_append_str(&buf, pin)
                 || !sc_strbuf_append_char(&buf, '\t')
                 || !sc_strbuf_append_str(&buf, name)
@@ -849,8 +865,8 @@ get_exe_dir(wchar_t exe_dir[MAX_PATH]) {
     }
 }
 
-static wchar_t *
-build_child_env(const char *serial) {
+wchar_t *
+sc_adb_cmds_environment(const char *serial) {
     wchar_t exe_dir[MAX_PATH];
     get_exe_dir(exe_dir);
 
@@ -896,7 +912,10 @@ build_child_env(const char *serial) {
         }
     }
     if (wserial && *wserial) {
-        if (!wbuf_append(&out, &len, &cap, L"dev=", 4)
+        if (!wbuf_append(&out, &len, &cap, L"ANDROID_SERIAL=", 15)
+                || !wbuf_append(&out, &len, &cap, wserial, wcslen(wserial))
+                || !wbuf_append(&out, &len, &cap, L"\0", 1)
+                || !wbuf_append(&out, &len, &cap, L"dev=", 4)
                 || !wbuf_append(&out, &len, &cap, wserial, wcslen(wserial))
                 || !wbuf_append(&out, &len, &cap, L"\0", 1)) {
             goto fail;
@@ -1288,7 +1307,7 @@ cmd_thread_proc(LPVOID arg) {
         goto done;
     }
 
-    wchar_t *env_block = build_child_env(job->serial);
+    wchar_t *env_block = sc_adb_cmds_environment(job->serial);
     bool is_single_line = strchr(job->command, '\n') == NULL;
 
     // Tier 2: Direct cmd.exe /d /c <command> for single-line shell commands.

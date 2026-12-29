@@ -1,6 +1,7 @@
 #define UNICODE
 #define _UNICODE
 #include "win_host.h"
+#include "terminal.h"
 
 #include <commctrl.h>
 #include <shellapi.h>
@@ -27,6 +28,9 @@
 #define BAR_HEIGHT_DIP 52
 #define STATUSBAR_HEIGHT_DIP 32
 #define PANEL_WIDTH_DIP 210
+#define SPLITTER_DIP 6
+#define MIN_PANEL_DIP 160
+#define MIN_TERMINAL_DIP 144
 #define PANEL_HEADER_DIP 44
 #define SEP_HEIGHT_DIP 12
 #define GRIP_WIDTH_DIP 26
@@ -98,6 +102,7 @@ struct sc_win_tray {
 };
 
 struct sc_win_host {
+    struct sc_terminal *terminal;
     uint32_t id;
     HWND hwnd, bar_hwnd, canvas_hwnd, combo_hwnd, tooltip_hwnd;
     HWND refresh_hwnd, new_win_hwnd, toggle_hwnd, statusbar_hwnd;
@@ -105,7 +110,12 @@ struct sc_win_host {
     struct cmd_ui_item *cmd_items;
     size_t cmd_count;
     struct panel_drag drag;
-    bool panel_expanded;
+    bool panel_expanded, terminal_expanded;
+    HWND terminal_toggle;
+    int panel_width, terminal_height;
+    RECT panel_edge, terminal_edge;
+    enum { SPLIT_NONE, SPLIT_PANEL, SPLIT_TERMINAL } resizing;
+    int drag_offset;
     int panel_scroll_y;
     int panel_mid_content_h;
     int panel_div_top_y;
@@ -189,6 +199,9 @@ sc_win_host_get_settings(struct sc_win_host *h, struct sc_ui_settings *out) {
         return;
     }
     out->panel_expanded = h->panel_expanded;
+    out->terminal_collapsed = !h->terminal_expanded;
+    out->panel_width_dip = h->panel_width;
+    out->terminal_height_dip = h->terminal_height;
     WINDOWPLACEMENT wp = {.length = sizeof(wp)};
     if (GetWindowPlacement(h->hwnd, &wp)) {
         int w = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
@@ -231,7 +244,17 @@ px(struct sc_win_host *h, int n) {
 
 static int
 active_panel_width(struct sc_win_host *h) {
-    return (h->panel_expanded && !h->fullscreen) ? px(h, PANEL_WIDTH_DIP) : 0;
+    return (h->panel_expanded && !h->fullscreen) ? px(h, h->panel_width) : 0;
+}
+
+struct sc_terminal *
+sc_win_host_terminal(struct sc_win_host *h) {
+    return h->terminal;
+}
+
+static int
+terminal_height(struct sc_win_host *h) {
+    return h->fullscreen || !h->terminal_expanded ? 0 : px(h, h->terminal_height);
 }
 
 static int
@@ -403,29 +426,41 @@ layout(struct sc_win_host *h) {
     int w = rc.right;
     int bar = h->fullscreen ? 0 : px(h, BAR_HEIGHT_DIP);
     int sb_h = active_statusbar_height(h);
-    int panel_w = active_panel_width(h);
+    int panel_w = MIN(active_panel_width(h), MAX(0, w - px(h, 120)));
     if (bar) {
         int pad = px(h, 12);
         int gap = px(h, 6);
         int button = px(h, 32);
         int y = (bar - button) / 2;
         int toggle_x = w - pad - button;
-        int new_win_x = toggle_x - button - px(h, 17);
+        int terminal_x = toggle_x - button - gap;
+        int new_win_x = terminal_x - button - px(h, 17);
         int refresh_x = new_win_x - button - gap;
         int combo = MAX(1, refresh_x - gap - pad);
         MoveWindow(h->bar_hwnd, 0, 0, w, bar, TRUE);
         MoveWindow(h->combo_hwnd, pad, y, combo, px(h, 300), TRUE);
         MoveWindow(h->refresh_hwnd, refresh_x, y, button, button, TRUE);
         MoveWindow(h->new_win_hwnd, new_win_x, y, button, button, TRUE);
+        MoveWindow(h->terminal_toggle, terminal_x, y, button, button, TRUE);
         MoveWindow(h->toggle_hwnd, toggle_x, y, button, button, TRUE);
         InvalidateRect(h->bar_hwnd, NULL, FALSE);
     }
-    int body_h = MAX(1, rc.bottom - bar - sb_h);
+    int term_h = MIN(terminal_height(h),
+                     MAX(0, rc.bottom - bar - sb_h - px(h, 70)));
+    int edge = px(h, SPLITTER_DIP);
+    int body_h = MAX(1, rc.bottom - bar - sb_h - term_h);
+    h->terminal_edge = (RECT) {0, bar + body_h, w,
+                               bar + body_h + MIN(edge, term_h)};
+    sc_terminal_layout(h->terminal, bar + body_h + edge, w, MAX(0, term_h - edge));
     int canvas_w = MAX(1, w - panel_w);
+    h->panel_edge = (RECT) {canvas_w, bar, canvas_w + MIN(edge, panel_w),
+                            bar + body_h};
+    InvalidateRect(h->hwnd, NULL, FALSE);
     MoveWindow(h->canvas_hwnd, 0, bar, canvas_w, body_h, TRUE);
     if (panel_w > 0) {
         ShowWindow(h->panel_hwnd, SW_SHOW);
-        MoveWindow(h->panel_hwnd, canvas_w, bar, panel_w, body_h, TRUE);
+        MoveWindow(h->panel_hwnd, canvas_w + edge, bar,
+                   MAX(1, panel_w - edge), body_h, TRUE);
         layout_panel_contents(h);
     } else {
         ShowWindow(h->panel_hwnd, SW_HIDE);
@@ -433,7 +468,7 @@ layout(struct sc_win_host *h) {
     if (h->statusbar_hwnd) {
         if (sb_h > 0) {
             ShowWindow(h->statusbar_hwnd, SW_SHOW);
-            MoveWindow(h->statusbar_hwnd, 0, bar + body_h, w, sb_h, TRUE);
+            MoveWindow(h->statusbar_hwnd, 0, bar + body_h + term_h, w, sb_h, TRUE);
             InvalidateRect(h->statusbar_hwnd, NULL, FALSE);
         } else {
             ShowWindow(h->statusbar_hwnd, SW_HIDE);
@@ -466,26 +501,35 @@ focus_canvas(struct sc_win_host *h) {
 }
 
 static void
-toggle_panel(struct sc_win_host *h) {
-    bool expand = !h->panel_expanded;
-    h->panel_expanded = expand;
-    SetWindowTextW(h->toggle_hwnd, expand ? L"Hide commands" : L"Show commands");
-    InvalidateRect(h->toggle_hwnd, NULL, FALSE);
+toggle_panel(struct sc_win_host *h, bool terminal) {
+    bool expand;
+    if (terminal) {
+        expand = h->terminal_expanded = !h->terminal_expanded;
+        SetWindowTextW(h->terminal_toggle, expand ? L"Hide terminal" : L"Show terminal");
+        InvalidateRect(h->terminal_toggle, NULL, FALSE);
+    } else {
+        expand = h->panel_expanded = !h->panel_expanded;
+        SetWindowTextW(h->toggle_hwnd, expand ? L"Hide commands" : L"Show commands");
+        InvalidateRect(h->toggle_hwnd, NULL, FALSE);
+    }
 
     if (!h->fullscreen && !IsZoomed(h->hwnd) && !IsIconic(h->hwnd)) {
         RECT r;
         GetWindowRect(h->hwnd, &r);
         RECT work = monitor_rect(h->hwnd, false);
-        int delta = px(h, PANEL_WIDTH_DIP);
-        int cur_w = r.right - r.left;
-        int cur_h = r.bottom - r.top;
-        int new_w = expand ? cur_w + delta : MAX(px(h, 260), cur_w - delta);
-        int max_w = work.right - work.left;
-        if (new_w > max_w) {
-            new_w = max_w;
+        int delta = px(h, terminal ? h->terminal_height : h->panel_width);
+        int w = r.right - r.left;
+        int height = r.bottom - r.top;
+        if (terminal) {
+            height += expand ? delta : -delta;
+        } else {
+            w += expand ? delta : -delta;
         }
-        int new_x = CLAMP(r.left, work.left, work.right - new_w);
-        SetWindowPos(h->hwnd, NULL, new_x, r.top, new_w, cur_h,
+        w = MIN(MAX(px(h, 300), w), work.right - work.left);
+        height = MIN(MAX(px(h, 212), height), work.bottom - work.top);
+        int x = CLAMP(r.left, work.left, work.right - w);
+        int y = CLAMP(r.top, work.top, work.bottom - height);
+        SetWindowPos(h->hwnd, NULL, x, y, w, height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
     layout(h);
@@ -713,10 +757,12 @@ draw_host_control(struct sc_win_host *h, const DRAWITEMSTRUCT *di) {
         HWND btn = di->hwndItem;
         const wchar_t *glyph = btn == h->refresh_hwnd ? L"\ue72c"
                              : btn == h->new_win_hwnd ? L"\ue8a7"
+                             : btn == h->terminal_toggle ? L"\ue756"
                              : btn == h->toggle_hwnd ? L"\ue8a0"
                              : btn == h->add_hwnd ? L"\ue710" : NULL;
-        draw_button(&h->theme, di, glyph, btn == h->toggle_hwnd && h->panel_expanded,
-                    false, di->CtlID >= ID_CMD_BASE);
+        bool active = (btn == h->toggle_hwnd && h->panel_expanded)
+                   || (btn == h->terminal_toggle && h->terminal_expanded);
+        draw_button(&h->theme, di, glyph, active, false, di->CtlID >= ID_CMD_BASE);
     }
     return TRUE;
 }
@@ -743,7 +789,9 @@ bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 sc_push_window_event(SC_EVENT_UI_NEW_WINDOW, h->id);
                 focus_canvas(h);
             } else if ((HWND) lp == h->toggle_hwnd && HIWORD(wp) == BN_CLICKED) {
-                toggle_panel(h);
+                toggle_panel(h, false);
+            } else if ((HWND) lp == h->terminal_toggle && HIWORD(wp) == BN_CLICKED) {
+                toggle_panel(h, true);
             }
             return 0;
         case WM_DRAWITEM:
@@ -758,7 +806,7 @@ bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             RECT rc;
             GetClientRect(hwnd, &rc);
             FillRect(dc, &rc, sc_fluent_brush(dc, h->theme.colors.background));
-            int x = rc.right - px(h, 52);
+            int x = rc.right - px(h, 90);
             RECT divider = {x, px(h, 16), x + 1, rc.bottom - px(h, 16)};
             FillRect(dc, &divider, sc_fluent_brush(dc, h->theme.colors.stroke));
             rc.top = rc.bottom - 1;
@@ -1487,6 +1535,72 @@ host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     switch (msg) {
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(hwnd, &ps);
+            HBRUSH brush = sc_fluent_brush(dc, h->theme.colors.stroke);
+            FillRect(dc, &h->terminal_edge, brush);
+            FillRect(dc, &h->panel_edge, brush);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_SETCURSOR:
+            if ((HWND) wp == hwnd && LOWORD(lp) == HTCLIENT) {
+                POINT pt;
+                GetCursorPos(&pt);
+                ScreenToClient(hwnd, &pt);
+                if (PtInRect(&h->panel_edge, pt) || PtInRect(&h->terminal_edge, pt)) {
+                    SetCursor(LoadCursorW(NULL, PtInRect(&h->panel_edge, pt)
+                                              ? IDC_SIZEWE : IDC_SIZENS));
+                    return TRUE;
+                }
+            }
+            break;
+        case WM_LBUTTONDOWN: {
+            POINT pt = mouse_point(lp);
+            if (PtInRect(&h->panel_edge, pt)) {
+                h->resizing = SPLIT_PANEL;
+                h->drag_offset = pt.x - h->panel_edge.left;
+            } else if (PtInRect(&h->terminal_edge, pt)) {
+                h->resizing = SPLIT_TERMINAL;
+                h->drag_offset = pt.y - h->terminal_edge.top;
+            } else {
+                break;
+            }
+            SetCapture(hwnd);
+            return 0;
+        }
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONUP:
+            if (h->resizing && GetCapture() == hwnd) {
+                POINT pt = mouse_point(lp);
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                if (h->resizing == SPLIT_PANEL) {
+                    int width = rc.right - pt.x + h->drag_offset;
+                    h->panel_width = MAX(MIN_PANEL_DIP,
+                        MulDiv(MIN(width, rc.right - px(h, 120)), 96, h->theme.dpi));
+                } else {
+                    int height = rc.bottom - pt.y + h->drag_offset
+                               - active_statusbar_height(h);
+                    int limit = rc.bottom - px(h, BAR_HEIGHT_DIP + 70)
+                              - active_statusbar_height(h);
+                    h->terminal_height = MAX(MIN_TERMINAL_DIP,
+                        MulDiv(MIN(height, limit), 96, h->theme.dpi));
+                }
+                layout(h);
+                if (msg == WM_LBUTTONUP) {
+                    ReleaseCapture();
+                }
+                return 0;
+            }
+            break;
+        case WM_CAPTURECHANGED:
+            if (h->resizing) {
+                h->resizing = SPLIT_NONE;
+                sc_push_window_event(SC_EVENT_UI_SETTINGS_CHANGED, h->id);
+            }
+            break;
         case WM_CLOSE:
             sc_push_window_event(SC_EVENT_UI_CLOSE_WINDOW, h->id);
             return 0;
@@ -1502,8 +1616,9 @@ host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!h->fullscreen) {
                 MINMAXINFO *info = (void *) lp;
                 info->ptMinTrackSize = (POINT) {
-                    px(h, 260) + active_panel_width(h),
-                    px(h, 180) + active_statusbar_height(h),
+                    px(h, 300) + MIN(active_panel_width(h), px(h, MIN_PANEL_DIP)),
+                    px(h, 180) + active_statusbar_height(h)
+                    + MIN(terminal_height(h), px(h, MIN_TERMINAL_DIP)),
                 };
             }
             return 0;
@@ -1516,7 +1631,7 @@ host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 int dx = outer.right - outer.left - client.right
                        + active_panel_width(h);
                 int dy = outer.bottom - outer.top - client.bottom
-                       + px(h, BAR_HEIGHT_DIP) + active_statusbar_height(h);
+                       + px(h, BAR_HEIGHT_DIP) + active_statusbar_height(h) + terminal_height(h);
                 if (wp == WMSZ_TOP || wp == WMSZ_BOTTOM) {
                     r->right = r->left + dx + MulDiv(r->bottom - r->top - dy,
                                                       h->content_w, h->content_h);
@@ -1607,9 +1722,12 @@ sc_win_host_resize(void *userdata, int width, int height) {
     GetClientRect(h->hwnd, &inner);
     int dx = outer.right - outer.left - inner.right + active_panel_width(h);
     int dy = outer.bottom - outer.top - inner.bottom
-           + px(h, BAR_HEIGHT_DIP) + active_statusbar_height(h);
+           + px(h, BAR_HEIGHT_DIP) + active_statusbar_height(h) + terminal_height(h);
     int maxw = work.right - work.left - dx;
     int maxh = work.bottom - work.top - dy;
+    if (maxw < 1 || maxh < 1) {
+        return;
+    }
     double scale = MIN(1., MIN((double) maxw / width, (double) maxh / height));
     int w = (int) (width * scale + .5) + dx;
     int ht = (int) (height * scale + .5) + dy;
@@ -1710,6 +1828,7 @@ sc_win_host_set_commands(struct sc_win_host *h,
 struct cmd_dlg_state {
     struct sc_custom_adb_cmd_list *cmds;
     int index; // -1 for a new command
+    HWND target, lbl_target;
     HWND name_hwnd, text_hwnd, pin_hwnd, btn_device;
     struct sc_fluent_theme theme;
     HWND lbl_name, lbl_pin, lbl_cmd, hint;
@@ -1813,6 +1932,17 @@ dlg_validate_inputs(HWND dlg, const char *name, const char *cmd) {
 }
 
 static void
+target_hint(struct cmd_dlg_state *st) {
+    int target = SendMessageW(st->target, CB_GETCURSEL, 0, 0);
+    ShowWindow(st->btn_device, target == SC_TARGET_CMD ? SW_SHOW : SW_HIDE);
+    SetWindowTextW(st->hint, target == SC_TARGET_SERIAL
+        ? L"Open a COM port in the Serial tab first. Lines end with CRLF."
+        : target == SC_TARGET_POWERSHELL
+        ? L"$env:dev refers to the active device."
+        : L"%dev% refers to the active device.");
+}
+
+static void
 dlg_layout(HWND dlg, struct cmd_dlg_state *st, UINT dpi) {
     struct sc_fluent_theme old = st->theme;
     sc_fluent_set_dpi(&st->theme, dpi);
@@ -1824,6 +1954,7 @@ dlg_layout(HWND dlg, struct cmd_dlg_state *st, UINT dpi) {
     }
     sc_fluent_destroy_fonts(&old);
     size_combo(st->pin_hwnd, dpi);
+    size_combo(st->target, dpi);
 
     RECT cr;
     GetClientRect(dlg, &cr);
@@ -1834,13 +1965,16 @@ dlg_layout(HWND dlg, struct cmd_dlg_state *st, UINT dpi) {
     int label = MulDiv(24, dpi, 96);
     int right = cr.right - pad;
     int y = pad;
-    int pin_w = MulDiv(156, dpi, 96);
-    int name_w = right - pin_w - 2 * gap - pad;
+    int pin_w = MIN(MulDiv(156, dpi, 96), (right - pad - 4 * gap) / 3);
+    int name_w = right - 2 * pin_w - 4 * gap - pad;
+    int target_x = right - 2 * pin_w - gap;
+    MoveWindow(st->lbl_target, target_x, y, pin_w, label, TRUE);
     MoveWindow(st->lbl_name, pad, y, name_w, label, TRUE);
     MoveWindow(st->lbl_pin, right - pin_w, y, pin_w, label, TRUE);
     y += label + gap / 2;
     int edit_pad = MulDiv(6, dpi, 96);
     MoveWindow(st->name_hwnd, pad, y + edit_pad, name_w, btn - edit_pad * 2, TRUE);
+    MoveWindow(st->target, target_x, y, pin_w, btn * 5, TRUE);
     MoveWindow(st->pin_hwnd, right - pin_w, y, pin_w, btn * 5, TRUE);
     y += btn + gap * 2;
     MoveWindow(st->lbl_cmd, pad, y, name_w, btn, TRUE);
@@ -1936,6 +2070,10 @@ cmd_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
                 InvalidateRect(hwnd, NULL, FALSE);
             }
+            if ((HWND) lp == st->target && code == CBN_SELCHANGE) {
+                target_hint(st);
+                return 0;
+            }
             if (id == IDC_CMD_BTN_DEVICE && code == BN_CLICKED) {
                 char *text = get_edit_utf8(st->text_hwnd);
                 char *updated = text ? sc_adb_cmds_add_device(text) : NULL;
@@ -1964,6 +2102,10 @@ cmd_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         st->modified = true;
                     }
                     if (st->modified) {
+                        size_t i = st->index < 0 ? st->cmds->count - 1
+                                                : (size_t) st->index;
+                        st->cmds->items[i].target =
+                            SendMessageW(st->target, CB_GETCURSEL, 0, 0);
                         st->done = true;
                     } else {
                         MessageBoxW(hwnd, L"Check the name and command length.",
@@ -2037,6 +2179,17 @@ sc_win_host_edit_command(struct sc_win_host *h,
     DWORD input = child | WS_TABSTOP;
     st.lbl_name = CreateWindowExW(0, WC_STATIC, L"Name", child,
         0, 0, 1, 1, dlg, NULL, inst, NULL);
+    st.lbl_target = CreateWindowExW(0, WC_STATIC, L"Target", child,
+        0, 0, 1, 1, dlg, NULL, inst, NULL);
+    st.target = CreateWindowExW(0, WC_COMBOBOX, NULL,
+        input | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
+        0, 0, 1, 1, dlg, NULL, inst, NULL);
+    track_control(st.target, &st.theme);
+    SendMessageW(st.target, CB_ADDSTRING, 0, (LPARAM) L"CMD");
+    SendMessageW(st.target, CB_ADDSTRING, 0, (LPARAM) L"PowerShell");
+    SendMessageW(st.target, CB_ADDSTRING, 0, (LPARAM) L"Serial");
+    SendMessageW(st.target, CB_SETCURSEL,
+                 index < 0 ? SC_TARGET_CMD : cmds->items[index].target, 0);
     st.lbl_pin = CreateWindowExW(0, WC_STATIC, L"Position", child,
         0, 0, 1, 1, dlg, NULL, inst, NULL);
     st.name_hwnd = CreateWindowExW(0, WC_EDIT, NULL, input | ES_AUTOHSCROLL,
@@ -2049,7 +2202,7 @@ sc_win_host_edit_command(struct sc_win_host *h,
     SendMessageW(st.pin_hwnd, CB_ADDSTRING, 0, (LPARAM) L"Pin to top");
     SendMessageW(st.pin_hwnd, CB_ADDSTRING, 0, (LPARAM) L"Pin to bottom");
 
-    st.lbl_cmd = CreateWindowExW(0, WC_STATIC, L"Shell command", child,
+    st.lbl_cmd = CreateWindowExW(0, WC_STATIC, L"Command", child,
         0, 0, 1, 1, dlg, NULL, inst, NULL);
     st.text_hwnd = CreateWindowExW(0, WC_EDIT, NULL,
         input | ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL
@@ -2074,6 +2227,7 @@ sc_win_host_edit_command(struct sc_win_host *h,
     }
     st.btn_device = GetDlgItem(dlg, IDC_CMD_BTN_DEVICE);
     theme_scrollbars(st.text_hwnd, &st.theme.colors);
+    target_hint(&st);
     dlg_layout(dlg, &st, sc_fluent_dpi(dlg));
     if (index >= 0) {
         const struct sc_custom_adb_cmd *item = &cmds->items[index];
@@ -2358,6 +2512,7 @@ add_item(struct sc_win_host *h, const char *serial, const char *model,
 void
 sc_win_host_update(struct sc_win_host *h, const struct sc_adb_device_list *list,
                    const struct sc_reconnect_fsm *fsm) {
+    sc_terminal_device(h->terminal, fsm->online ? fsm->target_serial : "");
     if (strcmp(h->target, fsm->target_serial)) {
         strcpy(h->target, fsm->target_serial);
         h->model[0] = 0;
@@ -2412,6 +2567,11 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
         return NULL;
     }
     h->id = id;
+    h->terminal_expanded = !settings || !settings->terminal_collapsed;
+    h->panel_width = settings && settings->panel_width_dip >= MIN_PANEL_DIP
+                   ? settings->panel_width_dip : PANEL_WIDTH_DIP;
+    h->terminal_height = settings && settings->terminal_height_dip >= MIN_TERMINAL_DIP
+                       ? settings->terminal_height_dip : 196;
     if (settings) {
         h->panel_expanded = settings->panel_expanded;
     }
@@ -2445,8 +2605,9 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
     }
     int max_w = MAX(1, work.right - work.left);
     int max_h = MAX(1, work.bottom - work.top);
-    int min_w = px(h, 260) + active_panel_width(h);
-    int min_h = px(h, 180) + active_statusbar_height(h);
+    int min_w = px(h, 300) + MIN(active_panel_width(h), px(h, MIN_PANEL_DIP));
+    int min_h = px(h, 180) + active_statusbar_height(h)
+                    + MIN(terminal_height(h), px(h, MIN_TERMINAL_DIP));
     bool has_cli_size = options->window_width > 0
                      || options->window_height > 0;
     int w, ht;
@@ -2454,7 +2615,7 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
         w = CLAMP(settings->window_w, MIN(min_w, max_w), max_w);
         ht = CLAMP(settings->window_h, MIN(min_h, max_h), max_h);
     } else {
-        int base_w = 420 + (h->panel_expanded ? PANEL_WIDTH_DIP : 0);
+        int base_w = 420 + (h->panel_expanded ? h->panel_width : 0);
         w = MIN(px(h, base_w), max_w);
         ht = MIN(px(h, 820), max_h);
     }
@@ -2504,6 +2665,9 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
     h->new_win_hwnd = CreateWindowExW(0, WC_BUTTON, L"New window",
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
+    h->terminal_toggle = CreateWindowExW(0, WC_BUTTON,
+        h->terminal_expanded ? L"Hide terminal" : L"Show terminal",
+        child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
     h->toggle_hwnd = CreateWindowExW(0, WC_BUTTON,
         h->panel_expanded ? L"Hide commands" : L"Show commands",
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->bar_hwnd, NULL, instance, NULL);
@@ -2515,7 +2679,9 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
     h->panel_empty_hwnd = CreateWindowExW(0, WC_BUTTON, L"Add command",
         child | BS_OWNERDRAW, 0, 0, 1, 1, h->panel_mid_hwnd, NULL, instance, NULL);
 
-    if (!h->bar_hwnd || !h->canvas_hwnd || !h->panel_hwnd
+    h->terminal = sc_terminal_create(h->hwnd, &h->theme);
+    if (!h->terminal_toggle || !h->terminal || !h->bar_hwnd
+            || !h->canvas_hwnd || !h->panel_hwnd
             || !h->panel_mid_hwnd || !h->statusbar_hwnd
             || !h->combo_hwnd || !h->add_hwnd
             || !h->refresh_hwnd || !h->new_win_hwnd || !h->toggle_hwnd
@@ -2531,6 +2697,7 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
     track_control(h->combo_hwnd, &h->theme);
     track_control(h->refresh_hwnd, NULL);
     track_control(h->new_win_hwnd, NULL);
+    track_control(h->terminal_toggle, NULL);
     track_control(h->toggle_hwnd, NULL);
     track_control(h->add_hwnd, NULL);
     track_control(h->panel_empty_hwnd, NULL);
@@ -2540,6 +2707,7 @@ sc_win_host_create(uint32_t id, const struct scrcpy_options *options,
         CW_USEDEFAULT, CW_USEDEFAULT, h->hwnd, NULL, instance, NULL);
     add_tooltip(h, h->refresh_hwnd, L"Refresh and reconnect");
     add_tooltip(h, h->new_win_hwnd, L"New window");
+    add_tooltip(h, h->terminal_toggle, L"Toggle terminal");
     add_tooltip(h, h->toggle_hwnd, L"Toggle command panel");
     add_tooltip(h, h->add_hwnd, L"Add command");
     return h;
@@ -2554,6 +2722,8 @@ sc_win_host_destroy(struct sc_win_host *h) {
     if (!h) {
         return;
     }
+    sc_terminal_destroy(h->terminal);
+    h->terminal = NULL;
     clear_cmd_buttons(h);
     if (h->hwnd) {
         DestroyWindow(h->hwnd);

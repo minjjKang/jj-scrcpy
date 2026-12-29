@@ -91,6 +91,7 @@ if host_machine.system() == 'windows'
         'src/session_retirement.c',
         'src/app_tray.c',
         'src/sys/win/win_host.c',
+        'src/sys/win/terminal.c',
         'src/sys/win/fluent.c',
         'src/sys/win/updater.c',
         'src/sys/win/adb_commands.c',

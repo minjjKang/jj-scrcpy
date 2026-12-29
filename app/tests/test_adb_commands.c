@@ -225,11 +225,31 @@ test_panel_reorder(void) {
     sc_adb_cmds_destroy(&list);
 }
 
+static void
+test_targets(void) {
+    struct sc_custom_adb_cmd_list list;
+    assert(sc_adb_cmds_parse("old\techo hello\n@cmd:ps:top\tps\t$env:dev\n"
+                             "@cmd:serial:bottom\tport\t%ANDROID_SERIAL%\n"
+                             "@cmd:unknown:top\tbad\tignored\n", &list));
+    assert(list.count == 3);
+    assert(list.items[0].target == SC_TARGET_CMD);
+    char *data = sc_adb_cmds_serialize(&list);
+    sc_adb_cmds_destroy(&list);
+    assert(data && sc_adb_cmds_parse(data, &list));
+    assert(list.count == 3);
+    assert(list.items[1].target == SC_TARGET_POWERSHELL);
+    assert(list.items[2].target == SC_TARGET_SERIAL);
+    assert(!strcmp(list.items[2].command, "%ANDROID_SERIAL%"));
+    free(data);
+    sc_adb_cmds_destroy(&list);
+}
+
 int
 main(int argc, char *argv[]) {
     (void) argc;
     (void) argv;
     test_parse_serialize_multiline();
+    test_targets();
     test_add_device();
     test_direct_adb_fast_path();
     test_separators_and_pins();

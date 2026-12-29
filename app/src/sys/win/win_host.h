@@ -32,6 +32,8 @@ void sc_win_tray_notify(struct sc_win_tray *tray, const char *title,
                         const char *body);
 
 struct sc_win_host;
+struct sc_terminal *
+sc_win_host_terminal(struct sc_win_host *host);
 struct sc_win_host *sc_win_host_create(uint32_t id,
                                        const struct scrcpy_options *options,
                                        const struct sc_ui_settings *settings,

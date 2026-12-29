@@ -8,6 +8,7 @@
 #include "sys/win/ui_settings.h"
 #include "sys/win/updater.h"
 #include "sys/win/win_host.h"
+#include "sys/win/terminal.h"
 #include "adb/adb.h"
 #include "events.h"
 #include "multi_window.h"
@@ -183,6 +184,16 @@ run_custom_command(struct sc_tray_app *app, struct sc_tray_window *w,
     const char *serial = (w->fsm.online && *w->fsm.target_serial)
                        ? w->fsm.target_serial : NULL;
     char status[256];
+    struct sc_terminal *terminal = sc_win_host_terminal(w->host);
+    if (cmd->target != SC_TARGET_CMD || !strchr(cmd->command, '\n')) {
+        bool sent = sc_terminal_send(terminal, cmd->target, cmd->command);
+        snprintf(status, sizeof(status), "%s: %s",
+                 sent ? "Sent" : "Could not send", cmd->name);
+        sc_win_host_set_status_bar(w->host, status, !sent);
+        return;
+    }
+    // Preserve batch file syntax for existing multi-line CMD shortcuts.
+    sc_terminal_batch(terminal, cmd->command, true);
     if (!sc_adb_cmds_run_async(w->id, serial, cmd->name, cmd->command)) {
         snprintf(status, sizeof(status),
                  "Too many commands running (max 32): %s", cmd->name);
@@ -884,6 +895,8 @@ handle_event(struct sc_tray_app *app, SDL_Event *event) {
                                  " (%zu running)", w->active_cmds);
                     }
                 }
+                sc_terminal_batch(sc_win_host_terminal(w->host),
+                                  *res->output ? res->output : bar, false);
                 sc_win_host_set_status_bar(w->host, bar, is_err);
             }
             free(res);
