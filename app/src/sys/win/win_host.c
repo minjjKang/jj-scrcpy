@@ -1162,6 +1162,192 @@ panel_pointer(struct sc_win_host *h, POINT pt, bool released) {
     focus_canvas(h);
 }
 
+struct popup_row {
+    wchar_t text[384];
+    const wchar_t *icon;
+    bool separator;
+    bool destructive;
+};
+
+struct popup_style {
+    struct sc_fluent_theme theme;
+    struct popup_row *rows;
+    size_t count;
+    HBRUSH background;
+};
+
+static const wchar_t *
+popup_icon(UINT id, bool submenu, bool device) {
+    if (device) {
+        return L"\ue8ea"; // Phone
+    }
+    if (submenu) {
+        return L"\ue772"; // Devices
+    }
+    switch (id) {
+        case CTX_RUN: return L"\ue768";
+        case CTX_EDIT: return L"\ue70f";
+        case CTX_PIN_TOP: return L"\ue74a";
+        case CTX_PIN_BOT: return L"\ue74b";
+        case CTX_PIN_NONE: return L"\ue77a";
+        case CTX_INS_SEP_BELOW:
+        case CTX_ADD_SEP: return L"\ue738";
+        case CTX_ADD_CMD: return L"\ue710";
+        case CTX_DELETE: return L"\ue74d";
+        case MENU_VISIBLE: return L"\ue7c4";
+        case MENU_NEW_WINDOW: return L"\ue710";
+        case MENU_RECONNECT: return L"\ue72c";
+        case MENU_UPDATE: return L"\ue896";
+        case MENU_EXIT: return L"\ue7e8";
+        default: return L"";
+    }
+}
+
+// Retain the native menu strings, command IDs, radio checks and submenus.
+static void
+style_popup(struct popup_style *style, HMENU menu, bool devices) {
+    MENUINFO info = {
+        .cbSize = sizeof(info), .fMask = MIM_BACKGROUND | MIM_STYLE,
+        .hbrBack = style->background, .dwStyle = MNS_NOCHECK,
+    };
+    SetMenuInfo(menu, &info);
+    int count = GetMenuItemCount(menu);
+    for (int i = 0; i < count; ++i) {
+        struct popup_row *row = &style->rows[style->count++];
+        MENUITEMINFOW item = {
+            .cbSize = sizeof(item),
+            .fMask = MIIM_FTYPE | MIIM_ID | MIIM_STRING | MIIM_SUBMENU,
+            .dwTypeData = row->text, .cch = ARRAY_LEN(row->text),
+        };
+        if (!GetMenuItemInfoW(menu, i, TRUE, &item)) {
+            continue;
+        }
+        row->separator = item.fType & MFT_SEPARATOR;
+        row->destructive = !devices && item.wID == CTX_DELETE;
+        row->icon = popup_icon(item.wID, item.hSubMenu != NULL, devices);
+        item.fMask = MIIM_FTYPE | MIIM_DATA;
+        item.fType |= MFT_OWNERDRAW;
+        item.dwItemData = style->count;
+        SetMenuItemInfoW(menu, i, TRUE, &item);
+    }
+}
+
+static void
+measure_popup_row(const struct sc_fluent_theme *t, const struct popup_row *row,
+                  MEASUREITEMSTRUCT *mi) {
+    mi->itemHeight = MulDiv(row->separator ? 9 : 36, t->dpi, 96);
+    mi->itemWidth = 0;
+    if (!row->separator) {
+        HDC dc = GetDC(NULL);
+        HFONT old = SelectObject(dc, t->body);
+        SIZE size = {0};
+        GetTextExtentPoint32W(dc, row->text, (int) wcslen(row->text), &size);
+        SelectObject(dc, old);
+        ReleaseDC(NULL, dc);
+        int width = size.cx + MulDiv(70, t->dpi, 96);
+        mi->itemWidth = CLAMP(width, MulDiv(196, t->dpi, 96),
+                             MulDiv(440, t->dpi, 96));
+    }
+}
+
+static void
+draw_popup_row(const struct sc_fluent_theme *t, const struct popup_row *row,
+               const DRAWITEMSTRUCT *di) {
+    const struct sc_fluent_colors *c = &t->colors;
+    HDC dc = di->hDC;
+    RECT rc = di->rcItem;
+    FillRect(dc, &rc, sc_fluent_brush(dc, c->surface));
+    if (row->separator) {
+        InflateRect(&rc, -MulDiv(12, t->dpi, 96), 0);
+        rc.top = (rc.top + rc.bottom) / 2;
+        rc.bottom = rc.top + 1;
+        FillRect(dc, &rc, sc_fluent_brush(dc, c->stroke));
+        return;
+    }
+
+    bool disabled = di->itemState & (ODS_DISABLED | ODS_GRAYED);
+    bool checked = di->itemState & ODS_CHECKED;
+    bool selected = !disabled && (di->itemState & ODS_SELECTED);
+    if (selected) {
+        RECT highlight = rc;
+        InflateRect(&highlight, -MulDiv(4, t->dpi, 96), -1);
+        sc_fluent_round_rect(dc, highlight, MulDiv(5, t->dpi, 96),
+                             c->hover, c->hover);
+    }
+    COLORREF fg = disabled ? c->disabled : row->destructive ? c->error : c->text;
+    COLORREF icon = disabled ? c->disabled : checked ? c->accent
+                  : row->destructive ? c->error : c->secondary;
+    RECT glyph = rc;
+    glyph.left += MulDiv(6, t->dpi, 96);
+    glyph.right = rc.left + MulDiv(40, t->dpi, 96);
+    sc_fluent_text(dc, t->icon, icon, glyph, checked ? L"\ue73e" : row->icon,
+                   DT_CENTER);
+    rc.left += MulDiv(44, t->dpi, 96);
+    rc.right -= MulDiv(24, t->dpi, 96);
+    sc_fluent_text(dc, t->body, fg, rc, row->text, DT_LEFT);
+}
+
+static LRESULT CALLBACK
+popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
+           DWORD_PTR data) {
+    struct popup_style *style = (void *) data;
+    if (!wp && msg == WM_MEASUREITEM) {
+        MEASUREITEMSTRUCT *mi = (void *) lp;
+        if (mi->CtlType == ODT_MENU && mi->itemData && mi->itemData <= style->count) {
+            measure_popup_row(&style->theme, &style->rows[mi->itemData - 1], mi);
+            return TRUE;
+        }
+    } else if (!wp && msg == WM_DRAWITEM) {
+        DRAWITEMSTRUCT *di = (void *) lp;
+        if (di->CtlType == ODT_MENU && di->itemData && di->itemData <= style->count) {
+            draw_popup_row(&style->theme, &style->rows[di->itemData - 1], di);
+            return TRUE;
+        }
+    }
+    (void) id;
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+// The popup owns its resources for the duration of the modal tracking loop.
+// The tray can be active even when there are no mirroring windows.
+static UINT
+track_popup(HWND owner, HMENU menu, HMENU devices, POINT pt) {
+    struct popup_style style = {.theme.colors = sc_fluent_colors()};
+    UINT_PTR id = (UINT_PTR) &style;
+    int count = GetMenuItemCount(menu) + (devices ? GetMenuItemCount(devices) : 0);
+    bool styled = false;
+    bool acquired = count > 0 && !style.theme.colors.high_contrast
+                 && fluent_acquire();
+    if (acquired) {
+        style.rows = calloc(count, sizeof(*style.rows));
+        style.background = CreateSolidBrush(style.theme.colors.surface);
+        sc_fluent_set_dpi(&style.theme, sc_fluent_dpi(owner));
+        styled = style.rows && style.background
+              && SetWindowSubclass(owner, popup_proc, id, (DWORD_PTR) &style);
+        if (styled) {
+            style_popup(&style, menu, false);
+            if (devices) {
+                style_popup(&style, devices, true);
+            }
+        }
+    }
+    SetForegroundWindow(owner);
+    UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                              pt.x, pt.y, 0, owner, NULL);
+    PostMessageW(owner, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    if (styled) {
+        RemoveWindowSubclass(owner, popup_proc, id);
+    }
+    if (acquired) {
+        sc_fluent_destroy_fonts(&style.theme);
+        DeleteObject(style.background);
+        free(style.rows);
+        fluent_release();
+    }
+    return cmd;
+}
+
 static void
 show_panel_context_menu(struct sc_win_host *h, HWND target_hwnd, LPARAM lp,
                         enum sc_cmd_pin default_pin) {
@@ -1220,12 +1406,7 @@ show_panel_context_menu(struct sc_win_host *h, HWND target_hwnd, LPARAM lp,
         AppendMenuW(menu, MF_STRING, CTX_ADD_SEP, L"Add Separator");
     }
 
-    SetForegroundWindow(h->hwnd);
-    UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                              pt.x, pt.y, 0, h->hwnd, NULL);
-    PostMessageW(h->hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
-
+    UINT cmd = track_popup(h->hwnd, menu, NULL, pt);
     switch (cmd) {
         case CTX_RUN:
             sc_push_window_event_with_data(SC_EVENT_UI_RUN_ADB_CMD, h->id,
@@ -1452,6 +1633,15 @@ format_device_label(char *dst, size_t dst_size, const char *serial,
 static void
 tray_menu(struct sc_win_tray *t) {
     HMENU menu = CreatePopupMenu(), devices = CreatePopupMenu();
+    if (!menu || !devices) {
+        if (menu) {
+            DestroyMenu(menu);
+        }
+        if (devices) {
+            DestroyMenu(devices);
+        }
+        return;
+    }
     bool any_visible = t->visible_count > 0;
     const wchar_t *vis_label;
     if (any_visible) {
@@ -1469,7 +1659,10 @@ tray_menu(struct sc_win_tray *t) {
     if (!t->device_count) {
         AppendMenuW(devices, MF_GRAYED, 0, L"(No ADB devices)");
     }
-    AppendMenuW(menu, MF_POPUP, (UINT_PTR) devices, L"Devices");
+    if (!AppendMenuW(menu, MF_POPUP, (UINT_PTR) devices, L"Devices")) {
+        DestroyMenu(devices);
+        devices = NULL;
+    }
     AppendMenuW(menu, MF_STRING, MENU_RECONNECT,
                 t->window_count > 1 ? L"Reconnect All" : L"Reconnect");
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
@@ -1493,11 +1686,7 @@ tray_menu(struct sc_win_tray *t) {
     AppendMenuW(menu, MF_STRING, MENU_EXIT, L"Exit");
     POINT p;
     GetCursorPos(&p);
-    SetForegroundWindow(t->hwnd);
-    UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                              p.x, p.y, 0, t->hwnd, NULL);
-    PostMessageW(t->hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    UINT cmd = track_popup(t->hwnd, menu, devices, p);
     switch (cmd) {
         case 0:
             break;
