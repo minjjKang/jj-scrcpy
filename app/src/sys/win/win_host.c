@@ -715,7 +715,7 @@ draw_button(const struct sc_fluent_theme *t, const DRAWITEMSTRUCT *di,
     HDC dc = di->hDC;
     RECT rc = di->rcItem;
     bool disabled = di->itemState & ODS_DISABLED;
-    bool down = di->itemState & ODS_SELECTED;
+    bool down = !disabled && (di->itemState & ODS_SELECTED);
     bool hot = !disabled && is_hot(di->hwndItem);
     COLORREF bg = down ? c->pressed : hot ? c->hover : c->surface;
     COLORREF fg = disabled ? c->disabled : c->text;
@@ -777,6 +777,14 @@ draw_button(const struct sc_fluent_theme *t, const DRAWITEMSTRUCT *di,
     sc_fluent_text(dc, t->body, fg, rc, label, command ? DT_LEFT : DT_CENTER);
 }
 
+// Keep native buttons enabled so editing and reordering always work.
+static bool
+command_can_run(const struct sc_win_host *h, size_t index) {
+    return index < h->cmd_count
+        && h->cmd_items[index].kind == SC_CMD_KIND_COMMAND
+        && sc_adb_cmd_enabled(h->cmd_items[index].options, h->online, h->rooted);
+}
+
 static LRESULT
 draw_host_control(struct sc_win_host *h, const DRAWITEMSTRUCT *di) {
     if (di->CtlType == ODT_COMBOBOX) {
@@ -811,7 +819,12 @@ draw_host_control(struct sc_win_host *h, const DRAWITEMSTRUCT *di) {
         bool active = (btn == h->root_toggle && h->auto_root)
                    || (btn == h->toggle_hwnd && h->panel_expanded)
                    || (btn == h->terminal_toggle && h->terminal_expanded);
-        draw_button(&h->theme, di, glyph, active, false, di->CtlID >= ID_CMD_BASE);
+        bool command = di->CtlID >= ID_CMD_BASE;
+        DRAWITEMSTRUCT item = *di;
+        if (command && !command_can_run(h, di->CtlID - ID_CMD_BASE)) {
+            item.itemState |= ODS_DISABLED;
+        }
+        draw_button(&h->theme, &item, glyph, active, false, command);
     }
     return TRUE;
 }
@@ -1107,7 +1120,7 @@ command_item_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
         RECT rc;
         GetClientRect(hwnd, &rc);
         // Clicking the grip alone should never run a shell command.
-        bool can_run = h->cmd_items[id].kind == SC_CMD_KIND_COMMAND
+        bool can_run = command_can_run(h, id)
                     && pt.x < rc.right - px(h, GRIP_WIDTH_DIP);
         MapWindowPoints(hwnd, h->panel_hwnd, &pt, 1);
         SetFocus(h->panel_hwnd);
@@ -1364,12 +1377,6 @@ show_panel_context_menu(struct sc_win_host *h, HWND target_hwnd, LPARAM lp,
     } else {
         pt.x = (short) LOWORD(lp);
         pt.y = (short) HIWORD(lp);
-        // Disabled buttons receive right-clicks through their parent.
-        if (idx < 0 && target_hwnd) {
-            POINT local = pt;
-            ScreenToClient(target_hwnd, &local);
-            idx = find_cmd_item_index(h, ChildWindowFromPoint(target_hwnd, local));
-        }
     }
 
     HMENU menu = CreatePopupMenu();
@@ -1383,8 +1390,7 @@ show_panel_context_menu(struct sc_win_host *h, HWND target_hwnd, LPARAM lp,
                      : (item_pin == SC_CMD_PIN_BOTTOM) ? CTX_PIN_BOT
                      : CTX_PIN_NONE;
         if (h->cmd_items[idx].kind == SC_CMD_KIND_COMMAND) {
-            UINT state = IsWindowEnabled(h->cmd_items[idx].hwnd)
-                       ? MF_ENABLED : MF_GRAYED;
+            UINT state = command_can_run(h, idx) ? MF_ENABLED : MF_GRAYED;
             AppendMenuW(menu, MF_STRING | state, CTX_RUN, L"Run");
             AppendMenuW(menu, MF_STRING, CTX_EDIT, L"Edit...");
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
@@ -1479,7 +1485,7 @@ panel_mid_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 }
                 UINT id = LOWORD(wp);
-                if (id >= ID_CMD_BASE && id < ID_CMD_BASE + 1000) {
+                if (id >= ID_CMD_BASE && command_can_run(h, id - ID_CMD_BASE)) {
                     sc_push_window_event_with_data(
                         SC_EVENT_UI_RUN_ADB_CMD, h->id,
                         (void *) (uintptr_t) (id - ID_CMD_BASE));
@@ -1578,7 +1584,7 @@ panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 }
                 UINT id = LOWORD(wp);
-                if (id >= ID_CMD_BASE && id < ID_CMD_BASE + 1000) {
+                if (id >= ID_CMD_BASE && command_can_run(h, id - ID_CMD_BASE)) {
                     sc_push_window_event_with_data(
                         SC_EVENT_UI_RUN_ADB_CMD, h->id,
                         (void *) (uintptr_t) (id - ID_CMD_BASE));
@@ -2112,10 +2118,6 @@ sc_win_host_set_commands(struct sc_win_host *h,
                 items[created].kind = c->kind;
                 items[created].pin = c->pin;
                 items[created].options = c->options;
-                if (c->kind == SC_CMD_KIND_COMMAND) {
-                    EnableWindow(ctrl, sc_adb_cmd_enabled(c->options, h->online,
-                                                          h->rooted));
-                }
                 ++created;
             }
             h->cmd_items = items;
@@ -2815,8 +2817,7 @@ sc_win_host_update(struct sc_win_host *h, const struct sc_adb_device_list *list,
         for (size_t i = 0; i < h->cmd_count; ++i) {
             struct cmd_ui_item *item = &h->cmd_items[i];
             if (item->kind == SC_CMD_KIND_COMMAND) {
-                EnableWindow(item->hwnd, sc_adb_cmd_enabled(item->options,
-                                                           h->online, h->rooted));
+                InvalidateRect(item->hwnd, NULL, FALSE);
             }
         }
     }
