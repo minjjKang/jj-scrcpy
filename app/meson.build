@@ -91,6 +91,7 @@ if host_machine.system() == 'windows'
         'src/session_retirement.c',
         'src/app_tray.c',
         'src/sys/win/win_host.c',
+        'src/sys/win/canvas.c',
         'src/sys/win/terminal.c',
         'src/sys/win/fluent.c',
         'src/sys/win/updater.c',
@@ -404,6 +405,10 @@ if get_option('tests') or get_option('buildtype') == 'debug'
 
     if host_machine.system() == 'windows'
         tests += [
+            ['test_canvas', [
+                'tests/test_canvas.c',
+                'src/sys/win/canvas.c',
+            ]],
             ['test_terminal', [
                 'tests/test_terminal.c',
                 'src/sys/win/terminal.c',

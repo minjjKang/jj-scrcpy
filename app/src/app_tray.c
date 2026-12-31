@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sys/win/adb_commands.h"
+#include "sys/win/canvas.h"
 #include "sys/win/ui_settings.h"
 #include "sys/win/updater.h"
 #include "sys/win/win_host.h"
@@ -443,7 +444,11 @@ open_window(struct sc_tray_app *app, const char *serial,
 
     struct sc_tray_window **next =
         realloc(app->windows, (app->window_count + 1) * sizeof(*next));
-    if (!next) {
+    if (next) {
+        app->windows = next;
+    }
+    if (!next || !sc_canvas_attach(params.native_hwnd, w->screen.window)) {
+        LOGE("Could not register mirroring window");
         sc_screen_interrupt(&w->screen);
         sc_screen_join(&w->screen);
         sc_screen_destroy(&w->screen);
@@ -451,7 +456,6 @@ open_window(struct sc_tray_app *app, const char *serial,
         free(w);
         return NULL;
     }
-    app->windows = next;
     app->windows[app->window_count++] = w;
 
     if (serial && *serial) {
@@ -493,6 +497,7 @@ destroy_window_at(struct sc_tray_app *app, size_t index) {
     }
     release_gamepad_ref(app, w);
     release_audio_ref(app, w);
+    sc_canvas_detach(sc_win_host_get_canvas_hwnd(w->host));
     sc_screen_interrupt(&w->screen);
     sc_screen_join(&w->screen);
     sc_screen_destroy(&w->screen);
@@ -679,6 +684,17 @@ update_waiting_view(struct sc_tray_window *w) {
 
 static bool
 handle_event(struct sc_tray_app *app, SDL_Event *event) {
+    SDL_Event input;
+    char text[5];
+    if (event->type == SC_EVENT_CANVAS_CHAR) {
+        *SDL_UCS4ToUTF8(event->user.code, text) = '\0';
+        input = (SDL_Event) {.text = {
+            .type = SDL_EVENT_TEXT_INPUT,
+            .windowID = event->user.windowID,
+            .text = text,
+        }};
+        event = &input;
+    }
     uint32_t win_id = event->type >= SDL_EVENT_USER ? event->user.windowID : 0;
     uint64_t gen = event->type >= SDL_EVENT_USER
                  ? (uintptr_t) event->user.data1 : 0;
@@ -1354,6 +1370,7 @@ scrcpy_tray_run(const struct scrcpy_options *options,
     if (!sc_main_thread_init()) {
         goto quit;
     }
+    SDL_SetEventFilter(sc_canvas_filter_key, NULL);
     sc_ui_settings_load(&app.ui_settings);
     app.tray = sc_win_tray_create();
     if (!app.tray) {
