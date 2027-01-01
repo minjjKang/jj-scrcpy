@@ -99,7 +99,8 @@ if host_machine.system() == 'windows'
         'src/sys/win/ui_settings.c',
         'src/sys/win/file.c',
         'src/sys/win/process.c',
-        windows.compile_resources('scrcpy-windows.rc'),
+        windows.compile_resources('scrcpy-windows.rc',
+                                  depend_files: 'data/icon.ico'),
     ]
     feature_test_macros += [
         '-D_WIN32_WINNT=0x0600',
